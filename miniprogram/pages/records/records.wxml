@@ -1,5 +1,5 @@
 <view class="container records-page">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{error}}" message="{{error}}" bindretry="retryLoad" />
 
   <view wx:if="{{loading && !loggedIn}}" class="loading-block">加载中…</view>
 

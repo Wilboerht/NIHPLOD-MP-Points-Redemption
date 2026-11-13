@@ -10,11 +10,16 @@ function requestSubscribe(tmplIds: Array<string>): Promise<void> {
   const valid = tmplIds.filter((id) => Boolean(id));
   if (valid.length === 0) return Promise.resolve();
   return new Promise((resolve) => {
-    wx.requestSubscribeMessage({
-      tmplIds: valid,
-      success: () => resolve(),
-      fail: () => resolve(),
-    });
+    try {
+      wx.requestSubscribeMessage({
+        tmplIds: valid,
+        success: () => resolve(),
+        fail: () => resolve(),
+      });
+    } catch {
+      // 接口不存在/参数异常等一律 fail-soft，不影响主流程
+      resolve();
+    }
   });
 }
 

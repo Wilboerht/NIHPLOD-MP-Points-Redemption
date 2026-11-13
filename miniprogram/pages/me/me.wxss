@@ -178,3 +178,7 @@
   color: var(--color-muted);
   letter-spacing: 0.5rpx;
 }
+
+.retry-btn {
+  margin-top: 20rpx;
+}

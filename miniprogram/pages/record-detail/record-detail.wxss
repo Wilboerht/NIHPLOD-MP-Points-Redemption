@@ -203,3 +203,32 @@
   line-height: 1.4;
   color: var(--color-muted);
 }
+
+.record-note {
+  margin-top: 16rpx;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.status-event {
+  padding: 16rpx 0;
+  border-bottom: 1rpx solid var(--color-border);
+}
+
+.status-event:last-child {
+  border-bottom: none;
+}
+
+.status-event-title {
+  font-size: 26rpx;
+  margin-bottom: 4rpx;
+}
+
+.carrier-text {
+  margin-left: 12rpx;
+}
+
+.tracking-retry {
+  margin-left: 16rpx;
+  color: var(--color-primary);
+}

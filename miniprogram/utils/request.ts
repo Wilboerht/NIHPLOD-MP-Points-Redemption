@@ -13,6 +13,8 @@ export interface RawRequestOptions {
   method?: HttpMethod;
   data?: Record<string, unknown>;
   headers?: Record<string, string>;
+  /** 超时时间（毫秒），默认 20s */
+  timeout?: number;
 }
 
 export interface RawResponse {
@@ -27,6 +29,7 @@ export function rawRequest(options: RawRequestOptions): Promise<RawResponse> {
       url: `${BASE_URL}${options.url}`,
       method: options.method ?? "GET",
       data: options.data,
+      timeout: options.timeout ?? 20_000,
       header: {
         "Content-Type": "application/json",
         ...options.headers,

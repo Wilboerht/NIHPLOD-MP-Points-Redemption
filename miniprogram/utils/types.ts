@@ -1,8 +1,16 @@
 /** 与官网 OAuth 资源端点契约对齐的数据类型（docs/sso-integration.md） */
 
-export interface MpUser {
+/** 登录响应中的用户（含服务端下发的完整手机号，仅用于登录响应，不持久化） */
+export interface MpLoginUser {
   id: string;
   phone: string;
+  nickname: string | null;
+  avatar: string | null;
+}
+
+/** 本地持久化的最小用户资料（不保存完整手机号） */
+export interface MpUser {
+  id: string;
   nickname: string | null;
   avatar: string | null;
 }
@@ -13,6 +21,7 @@ export type PointLedgerType =
   | "BIRTHDAY"
   | "CHECKIN"
   | "REDEEM"
+  | "REDEEM_REFUND"
   | "EXPIRE"
   | "ADJUST";
 
@@ -28,9 +37,14 @@ export interface PointLedgerItem {
 
 /** GET /api/oauth/points */
 export interface PointsOverview {
+  /** 可用积分；可为负（退款超兑债务） */
   available: number;
+  /** @deprecated 服务端废弃兼容字段，恒为 0 */
   frozen: number;
+  /** @deprecated 服务端废弃兼容字段，恒为 null */
   nextReleaseAt: string | null;
+  /** 30 天内即将过期积分汇总（服务端全量计算，按可用余额封顶） */
+  expiringSoon: { points: number; date: string } | null;
   recent: PointLedgerItem[];
 }
 
@@ -48,7 +62,9 @@ export interface GiftPurchaseLink {
   platform: string;
   platformKey?: string | null;
   url: string;
+  /** 兼容旧字段；权威字段为 jump */
   miniProgramShortLink?: string | null;
+  /** 兼容旧字段；权威字段为 jump */
   miniProgramPath?: string | null;
   jump?: GiftPurchaseJump;
 }
@@ -82,7 +98,10 @@ export interface GiftItem {
   priceYuan: number;
   /** 按当前等级折算所需积分；普通档为 null（不可兑礼） */
   cost: number | null;
+  /** 不包含库存/限购判断，需结合 stock 使用 */
   affordable: boolean;
+  /** 库存；null=不限，0=已兑完 */
+  stock: number | null;
   detail: GiftDetail;
 }
 
@@ -103,10 +122,23 @@ export interface RedeemResult {
   duplicated: boolean;
 }
 
-export type RedemptionStatus = "PENDING" | "FULFILLED" | "CANCELLED";
+export type RedemptionStatus =
+  | "PENDING"
+  | "FULFILLED"
+  | "COMPLETED"
+  | "AFTER_SALES_REQUESTED"
+  | "AFTER_SALES_APPROVED"
+  | "AFTER_SALES_REJECTED"
+  | "RETURNING"
+  | "RETURNED"
+  | "REFUNDED"
+  | "AFTER_SALES_CLOSED"
+  | "CANCELLED";
 
 export interface RedemptionItem {
   id: string;
+  /** 商品 ID；产品删除后为 null */
+  productId: string | null;
   productName: string;
   /** 产品主图（可能为 null：产品已删除或无图） */
   image: string | null;
@@ -119,7 +151,44 @@ export interface RedemptionItem {
   carrier: string | null;
   waybillNo: string | null;
   fulfilledAt: string | null;
+  completedAt?: string | null;
+  cancelledAt?: string | null;
+  cancelNote?: string | null;
+  afterSalesRequestedAt?: string | null;
+  afterSalesReason?: string | null;
+  afterSalesReviewNote?: string | null;
+  afterSalesApprovedAt?: string | null;
+  afterSalesClosedAt?: string | null;
+  returnWaybillNo?: string | null;
+  returnCarrier?: string | null;
+  returnShippedAt?: string | null;
+  returnReceivedAt?: string | null;
+  refundedPoints?: number;
+  refundedAt?: string | null;
+  fulfillableAt?: string;
+  protectionActive?: boolean;
   createdAt: string;
+}
+
+export interface RedemptionEvent {
+  id: string;
+  fromStatus: string | null;
+  toStatus: string;
+  actorType: string;
+  reasonCode: string | null;
+  reasonText: string | null;
+  metadata: unknown | null;
+  createdAt: string;
+}
+
+/** GET /api/oauth/points/redemptions/{id} */
+export interface RedemptionDetail extends Omit<RedemptionItem, "image"> {
+  userId: string;
+  image: string | null;
+  afterSalesImages: string[];
+  afterSalesReviewedAt: string | null;
+  inspectionNote: string | null;
+  events: RedemptionEvent[];
 }
 
 /** GET /api/oauth/points/redemptions */
@@ -166,9 +235,16 @@ export interface UserInfoClaims {
   sub: string;
   nickname?: string | null;
   avatar?: string | null;
-  gender?: "male" | "female" | null;
+  /** 服务端原样返回，可能包含历史/非法值；页面层需归一化 */
+  gender?: string | null;
   birthday?: string | null;
   has_password?: boolean;
+  /** phone scope 下返回的脱敏手机号 */
+  phone?: string;
+  phone_number?: string;
+  membership_level?: MembershipLevelKey;
+  total_spent?: number;
+  points_redeem_rate?: number | null;
 }
 
 /** PATCH（兼容 PUT）/api/oauth/userinfo 请求体（只提交需要变更的字段） */
@@ -245,6 +321,24 @@ export interface MembershipView {
 }
 
 // ============================================
+// 积分规则（GET /api/oauth/points/rules）
+// ============================================
+
+export interface PointsRuleLevel {
+  level: MembershipLevelKey;
+  name: string;
+  minSpent: number;
+  redeemRate: number | null;
+  birthdayPoints: number;
+}
+
+export interface PointsRules {
+  earnYuanPerPoint: number;
+  expiryMonths: number;
+  levels: PointsRuleLevel[];
+}
+
+// ============================================
 // AI 测肤用量（GET /api/oauth/skin-test-usage）
 // ============================================
 
@@ -291,14 +385,20 @@ export interface SpentApplication {
   images: string[];
   note: string | null;
   status: SpentStatus;
+  source?: "USER" | "ADMIN";
   reviewAmount: number | null;
   reviewNote: string | null;
   createdAt: string;
   reviewedAt: string | null;
+  lastReviewAmount?: number | null;
+  lastReviewNote?: string | null;
+  lastReviewedAt?: string | null;
+  undoReason?: string | null;
+  undoneAt?: string | null;
 }
 
 export interface SpentApplicationInput {
-  /** 客户端幂等号；服务端按用户维度去重网络重试 */
+  /** 客户端幂等号；服务端按用户维度永久去重 */
   requestId?: string;
   channel: SpentChannel;
   orderNo: string;
@@ -307,6 +407,14 @@ export interface SpentApplicationInput {
   purchasedAt?: string;
   images?: string[];
   note?: string;
+}
+
+/** GET /api/oauth/spent-adjustments */
+export interface SpentAdjustmentsData {
+  applications: SpentApplication[];
+  pendingCount: number;
+  maxPending: number;
+  canSubmit: boolean;
 }
 
 // ============================================
@@ -357,6 +465,8 @@ export interface SecurityIdentityItem {
   avatar: string | null;
   createdAt: string;
   lastSyncAt: string;
+  /** 服务端标记的当前 OAuth 登录身份（旧服务端可能缺失） */
+  isCurrentLogin?: boolean;
   canUnbind: boolean;
 }
 

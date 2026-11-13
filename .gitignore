@@ -3,3 +3,5 @@ miniprogram_npm/
 project.private.config.json
 .DS_Store
 *.log
+
+coverage/

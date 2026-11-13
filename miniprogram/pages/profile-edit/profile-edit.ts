@@ -1,6 +1,6 @@
 import { api, ApiError } from "../../utils/api";
-import { ensureSession, getStoredUser, logout, updateStoredUser } from "../../utils/auth";
-import { maskPhone, resolveImageUrl } from "../../utils/format";
+import { ensureSession, logout, updateStoredUser } from "../../utils/auth";
+import { resolveImageUrl } from "../../utils/format";
 import type { ProfileUpdateInput } from "../../utils/types";
 
 const GENDER_OPTIONS: Array<{ label: string; value: "male" | "female" | null }> = [
@@ -43,7 +43,8 @@ Page({
   /** 合并待提交字段，避免连续编辑时并发请求乱序 */
   pendingPatch: {} as ProfileUpdateInput,
   patchQueueRunning: false,
-  nicknameTimer: 0,
+  nicknameTimer: 0 as ReturnType<typeof setTimeout> | 0,
+  logoutTimer: 0 as ReturnType<typeof setTimeout> | 0,
 
   async onLoad() {
     const now = new Date();
@@ -69,10 +70,25 @@ Page({
     }
   },
 
+  onUnload() {
+    if (this.nicknameTimer) clearTimeout(this.nicknameTimer);
+    if (this.logoutTimer) clearTimeout(this.logoutTimer);
+    this.nicknameTimer = 0;
+    this.logoutTimer = 0;
+  },
+
+  retryLoad() {
+    void this.load();
+  },
+
   async load() {
-    const loggedIn = await ensureSession();
-    if (!loggedIn) {
-      this.setData({ loading: false, loggedIn: false, error: "" });
+    const session = await ensureSession();
+    if (!session.ok) {
+      this.setData({
+        loading: false,
+        loggedIn: false,
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+      });
       return;
     }
     this.loggingOut = false;
@@ -80,9 +96,10 @@ Page({
     try {
       const info = await api.userinfo();
       const avatar = info.avatar ? resolveImageUrl(info.avatar) : "";
-      const genderIndex = GENDER_OPTIONS.findIndex((o) => o.value === (info.gender ?? null));
+      const normalizedGender =
+        info.gender === "male" || info.gender === "female" ? info.gender : null;
+      const genderIndex = GENDER_OPTIONS.findIndex((o) => o.value === normalizedGender);
       const index = genderIndex >= 0 ? genderIndex : 0;
-      const storedUser = getStoredUser();
       this.savedNickname = info.nickname ?? "";
       this.savedAvatarUrl = avatar;
       this.savedBirthday = info.birthday ? info.birthday.slice(0, 10) : "";
@@ -92,7 +109,8 @@ Page({
         loggedIn: true,
         error: "",
         avatarUrl: avatar,
-        phoneMasked: storedUser?.phone ? maskPhone(storedUser.phone) : "",
+        // 脱敏手机号来自 /userinfo，不再使用登录响应里的完整手机号
+        phoneMasked: info.phone || "",
         nickname: info.nickname ?? "",
         genderIndex: index,
         birthdaySet: Boolean(info.birthday),
@@ -130,7 +148,11 @@ Page({
         this.pendingPatch = {};
         logout();
         wx.showToast({ title: "已退出", icon: "success" });
-        setTimeout(() => wx.reLaunch({ url: "/pages/home/home" }), 500);
+        if (this.logoutTimer) clearTimeout(this.logoutTimer);
+        this.logoutTimer = setTimeout(() => {
+          this.logoutTimer = 0;
+          wx.reLaunch({ url: "/pages/home/home" });
+        }, 500);
       },
     });
   },

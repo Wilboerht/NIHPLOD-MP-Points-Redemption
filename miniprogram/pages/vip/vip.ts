@@ -1,5 +1,6 @@
 import { api, ApiError } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
+import { SKIN_MP_APPID } from "../../utils/constants";
 import {
   formatPoints,
   LEVEL_CARD_BG_IMAGES,
@@ -7,11 +8,11 @@ import {
   LEVEL_THEME_COLORS,
   resolveImageUrl,
 } from "../../utils/format";
+import { asArray } from "../../utils/guards";
 import { buildSkinView, type SkinView } from "../../utils/skin";
+import { getMembership } from "../../utils/store";
 import type { MembershipLevelInfo, MembershipView } from "../../utils/types";
-
-/** 测肤小程序 appid（同一开放平台账号，用于跨小程序跳转） */
-const SKIN_MP_APPID = "wxb52753aa11ed6654";
+import { enableTimelineShare } from "../../utils/ui";
 
 interface LevelCard extends MembershipLevelInfo {
   /** 进度条/徽标等强调色 */
@@ -47,16 +48,25 @@ Page({
   requestVersion: 0,
   skinRequestVersion: 0,
 
+  onLoad() {
+    enableTimelineShare();
+  },
+
   onShow() {
     void this.load();
   },
 
+  /** 下拉刷新 */
   async onPullDownRefresh() {
     try {
-      await this.load();
+      await this.load(true);
     } finally {
       wx.stopPullDownRefresh();
     }
+  },
+
+  retryLoad() {
+    void this.load();
   },
 
   onShareAppMessage() {
@@ -67,20 +77,29 @@ Page({
     return { title: "NIHPLOD 会员礼遇，消费积分兑好礼" };
   },
 
-  async load() {
+  async load(force = false) {
     const version = ++this.requestVersion;
-    const loggedIn = await ensureSession();
+    const session = await ensureSession();
     if (version !== this.requestVersion) return;
-    if (!loggedIn) {
+    if (!session.ok) {
       this.skinRequestVersion += 1;
-      this.setData({ loading: false, loggedIn: false, skinUsage: null, skinUsageLoading: false });
+      this.setData({
+        loading: false,
+        loggedIn: false,
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+        skinUsage: null,
+        skinUsageLoading: false,
+      });
       return;
     }
     this.setData({ loading: true, error: "", skinUsageLoading: true, skinUsageError: false });
     try {
-      const view = await api.membership();
+      const view = await getMembership(force);
       if (version !== this.requestVersion) return;
-      const levels: LevelCard[] = view.allLevels.map((level) => {
+      if (!view || !view.currentLevel) {
+        throw new ApiError(0, "BAD_RESPONSE", "会员信息加载异常，请稍后重试");
+      }
+      const levels: LevelCard[] = asArray<MembershipLevelInfo>(view.allLevels).map((level) => {
         const spentNeeded = Math.max(0, level.minSpent - view.totalSpent);
         const progress =
           level.minSpent > 0

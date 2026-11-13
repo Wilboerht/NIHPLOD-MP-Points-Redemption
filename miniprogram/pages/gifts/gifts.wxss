@@ -234,6 +234,11 @@
   border: 1rpx solid rgba(138, 109, 75, 0.16);
 }
 
+.gift-tag-soldout {
+  color: #6c6c6c;
+  background: rgba(43, 43, 43, 0.08);
+}
+
 .gift-desc {
   display: -webkit-box;
   -webkit-box-orient: vertical;

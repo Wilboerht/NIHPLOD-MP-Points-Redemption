@@ -1,9 +1,11 @@
 <view class="container deletion-page">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{loadError}}" message="{{loadError}}" bindretry="retryLoad" />
 
-  <view wx:if="{{loading}}" class="empty">加载中…</view>
+  <view wx:elif="{{loading}}" class="empty">加载中…</view>
 
-  <block wx:elif="{{loggedIn}}">
+  <block wx:elif="{{loggedIn && statusLoaded}}">
+    <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+
     <block wx:if="{{request}}">
       <view class="card pending-card">
         <view class="card-title">注销申请处理中</view>

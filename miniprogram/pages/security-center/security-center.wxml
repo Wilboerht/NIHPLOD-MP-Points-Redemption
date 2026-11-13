@@ -1,5 +1,5 @@
 <view class="container security-page">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{error}}" message="{{error}}" bindretry="retryActive" />
 
   <view wx:if="{{!needLogin}}" class="seg-bar">
     <view
@@ -106,6 +106,7 @@
               <text class="{{item.success ? 'tag tag-ok' : 'tag tag-fail'}}">{{item.success ? '成功' : '失败'}}</text>
             </view>
             <view class="muted small sec-sub">{{item.dateText}} · {{item.ipAddress}}</view>
+            <view wx:if="{{item.reason}}" class="muted small sec-sub">原因：{{item.reason}}</view>
           </view>
         </view>
       </view>

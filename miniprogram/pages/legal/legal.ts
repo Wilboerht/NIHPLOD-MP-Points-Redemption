@@ -4,6 +4,7 @@
  * 直接渲染内置简版文案（utils/legal-text.ts），不依赖 web-view / 业务域名；
  * 完整条款以官网公布版本为准。入口：「我的」页菜单（隐私政策 / 服务条款）。
  */
+import { SERVICE_EMAIL } from "../../utils/constants";
 import { LEGAL_DOCS } from "../../utils/legal-text";
 
 type LegalType = keyof typeof LEGAL_DOCS;
@@ -11,6 +12,7 @@ type LegalType = keyof typeof LEGAL_DOCS;
 Page({
   data: {
     doc: LEGAL_DOCS.privacy,
+    email: SERVICE_EMAIL,
   },
 
   onLoad(query: Record<string, string | undefined>) {

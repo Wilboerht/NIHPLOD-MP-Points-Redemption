@@ -1,6 +1,8 @@
 import {
   bindAndLogin,
+  clearPendingBindToken,
   getPendingBindToken,
+  hasFreshPendingBindToken,
   hasSession,
   isLoggedOut,
   isStaleBindTokenError,
@@ -21,7 +23,9 @@ Page({
     error: "",
   },
 
-  timer: 0,
+  timer: 0 as ReturnType<typeof setInterval> | 0,
+  leaveTimer: 0 as ReturnType<typeof setTimeout> | 0,
+  leaving: false,
 
   onLoad() {
     void this.init();
@@ -29,6 +33,8 @@ Page({
 
   onUnload() {
     if (this.timer) clearInterval(this.timer);
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = 0;
   },
 
   async init() {
@@ -46,7 +52,10 @@ Page({
 
   /** 静默登录：已绑定直接登录成功；未绑定进入登录页（携带 bindToken，展示短信兜底） */
   async silentLogin() {
-    let token = getPendingBindToken();
+    // bindToken 服务端 1h 过期：旧的 token 不再复用，重新静默登录换取
+    const existing = hasFreshPendingBindToken() ? getPendingBindToken() : "";
+    if (!existing) clearPendingBindToken();
+    let token = existing;
     if (!token) {
       const outcome = await login();
       if (outcome.kind === "ok") {
@@ -55,12 +64,12 @@ Page({
       }
       if (outcome.kind === "need-binding") {
         token = outcome.bindToken;
+        setPendingBindToken(token);
       } else {
         this.setData({ phase: "error", error: outcome.message });
         return;
       }
     }
-    setPendingBindToken(token);
     this.setData({ phase: "ready", bindToken: token, error: "" });
   },
 
@@ -71,8 +80,12 @@ Page({
   },
 
   done() {
+    if (this.leaving) return;
+    this.leaving = true;
     wx.showToast({ title: "登录成功", icon: "success" });
-    setTimeout(() => {
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = setTimeout(() => {
+      this.leaveTimer = 0;
       this.leave();
     }, 600);
   },
@@ -106,7 +119,14 @@ Page({
       return;
     }
     if (outcome.kind === "need-binding") {
-      this.setData({ busy: false, error: "绑定未完成，请重试或使用短信验证码" });
+      setPendingBindToken(outcome.bindToken);
+      this.setData({
+        busy: false,
+        bindToken: outcome.bindToken,
+        error: outcome.bindToken
+          ? "绑定未完成，请重试或使用短信验证码"
+          : "绑定会话获取失败，请重试",
+      });
       return;
     }
     // 该微信已绑定其它真实账户（如微信侧换号）：手机号通道不可改绑，退回微信静默登录
@@ -117,7 +137,17 @@ Page({
         this.done();
         return;
       }
-      this.setData({ error: outcome.message });
+      if (fallback.kind === "need-binding") {
+        setPendingBindToken(fallback.bindToken);
+        this.setData({
+          bindToken: fallback.bindToken,
+          error: fallback.bindToken
+            ? "绑定未完成，请重试或使用短信验证码"
+            : "绑定会话获取失败，请重试",
+        });
+        return;
+      }
+      this.setData({ error: fallback.message || outcome.message });
       return;
     }
     this.setData({ busy: false, error: outcome.message });
@@ -142,11 +172,23 @@ Page({
       this.setData({ error: "绑定会话已失效，请重试登录" });
       return;
     }
+    if (!hasFreshPendingBindToken()) {
+      this.setData({ bindToken: "", error: "绑定会话已过期，正在重新获取…" });
+      clearPendingBindToken();
+      void this.refreshBindSession();
+      return;
+    }
 
     this.setData({ codeSending: true, error: "" });
     try {
       const result = await sendBindSmsCode(phone, this.data.bindToken);
       if (!result.ok) {
+        if (isStaleBindTokenError(result.code)) {
+          this.setData({ bindToken: "", error: "绑定会话已失效，正在重新获取…" });
+          clearPendingBindToken();
+          void this.refreshBindSession();
+          return;
+        }
         this.setData({ error: result.message ?? "验证码发送失败" });
         return;
       }
@@ -191,24 +233,57 @@ Page({
       return;
     }
     if (outcome.kind === "bound-login-failed") {
-      // bindToken 已被服务端消费：清空暂存后按普通登录流程重试（重试「绑定」必失败）
-      setPendingBindToken("");
+      // bindToken 已被服务端消费：清空暂存后重新登录（重试「绑定」必失败）
+      clearPendingBindToken();
       this.setData({ bindToken: "", error: "" });
       wx.showToast({ title: "绑定已完成，正在登录", icon: "none" });
-      void this.init();
+      void this.refreshBindSession();
       return;
     }
     if (isStaleBindTokenError(outcome.code)) {
       // bindToken 过期/已失效：清空后重新静默登录换取新令牌，再让用户重新获取验证码
-      setPendingBindToken("");
+      clearPendingBindToken();
       this.setData({
         bindToken: "",
         error: "绑定会话已失效，已自动刷新，请重新获取验证码",
       });
-      void this.init();
+      void this.refreshBindSession();
+      return;
+    }
+    if (outcome.code === "WECHAT_ALREADY_BOUND") {
+      // 该微信已绑定其它账户：短信通道不可改绑，退回静默登录
+      clearPendingBindToken();
+      this.setData({ bindToken: "", error: "" });
+      wx.showToast({ title: "该微信已绑定其他账户，正在登录", icon: "none" });
+      void this.refreshBindSession();
       return;
     }
     this.setData({ error: outcome.message });
+  },
+
+  /** 重新获取绑定会话（不依赖主动退出标记；未绑定用户会拿到新 bindToken） */
+  async refreshBindSession() {
+    if (this.data.busy) return;
+    this.setData({ busy: true, error: "" });
+    const outcome = await login();
+    if (outcome.kind === "ok") {
+      this.setData({ busy: false });
+      this.done();
+      return;
+    }
+    if (outcome.kind === "need-binding") {
+      setPendingBindToken(outcome.bindToken);
+      this.setData({
+        busy: false,
+        phase: "ready",
+        bindToken: outcome.bindToken,
+        error: outcome.bindToken
+          ? "绑定会话已刷新，请重新获取验证码"
+          : "绑定会话获取失败，请重试",
+      });
+      return;
+    }
+    this.setData({ busy: false, phase: "error", error: outcome.message });
   },
 
   goPrivacy() {
@@ -220,6 +295,9 @@ Page({
   },
 
   skip() {
+    this.leaving = true;
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = 0;
     this.leave();
   },
 });

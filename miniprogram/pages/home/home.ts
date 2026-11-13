@@ -1,29 +1,20 @@
 import { api } from "../../utils/api";
 import { ensureSession, getStoredUser } from "../../utils/auth";
 import { setLastGifts } from "../../utils/cache";
+import { SKIN_MP_APPID } from "../../utils/constants";
 import {
   formatDateOnly,
   formatPoints,
-  LEDGER_TYPE_LABELS,
   LEVEL_CARD_BG_IMAGES,
   mapGiftRow,
   resolveImageUrl,
 } from "../../utils/format";
 import type { GiftRow } from "../../utils/format";
+import { asArray } from "../../utils/guards";
 import { buildSkinView, type SkinView } from "../../utils/skin";
-import type { PointLedgerItem } from "../../utils/types";
-import { getNavigationBarHeight, getStatusBarHeight } from "../../utils/ui";
-
-const SKIN_MP_APPID = "wxb52753aa11ed6654";
-const EXPIRING_CACHE_TTL = 5 * 60 * 1000;
-
-interface ExpiringRow {
-  id: string;
-  title: string;
-  points: number;
-  pointsText: string;
-  expiresAt: string;
-}
+import { getGifts, getMembership, getPoints } from "../../utils/store";
+import type { GiftItem } from "../../utils/types";
+import { enableTimelineShare, getNavigationBarHeight, getStatusBarHeight } from "../../utils/ui";
 
 Page({
   data: {
@@ -39,7 +30,9 @@ Page({
     memberId: "",
     cardBg: "",
     hotGifts: [] as GiftRow[],
-    expiring: [] as ExpiringRow[],
+    /** 30 天内即将过期积分汇总（服务端 expiringSoon） */
+    expiringSoonText: "",
+    expiringSoonDate: "",
     skinUsage: null as SkinView | null,
     skinUsageLoading: false,
     skinUsageError: false,
@@ -48,12 +41,9 @@ Page({
 
   requestVersion: 0,
   skinRequestVersion: 0,
-  expiringLoading: false,
-  expiringPending: null as { items: PointLedgerItem[]; version: number } | null,
-  expiringCacheKey: "",
-  expiringLoadedAt: 0,
 
   onLoad() {
+    enableTimelineShare();
     this.setData({
       statusBarHeight: getStatusBarHeight(),
       navigationBarHeight: getNavigationBarHeight(),
@@ -67,27 +57,29 @@ Page({
   /** 下拉刷新 */
   async onPullDownRefresh() {
     try {
-      await this.load();
+      await this.load(true);
     } finally {
       wx.stopPullDownRefresh();
     }
   },
 
-  async load() {
+  retryLoad() {
+    void this.load();
+  },
+
+  async load(force = false) {
     const version = ++this.requestVersion;
-    const loggedIn = await ensureSession();
+    const session = await ensureSession();
     if (version !== this.requestVersion) return;
-    if (!loggedIn) {
+    if (!session.ok) {
       this.skinRequestVersion += 1;
-      this.expiringPending = null;
-      this.expiringCacheKey = "";
-      this.expiringLoadedAt = 0;
       this.setData({
         loading: false,
         loggedIn: false,
-        error: "",
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
         hotGifts: [],
-        expiring: [],
+        expiringSoonText: "",
+        expiringSoonDate: "",
         skinUsage: null,
         skinUsageLoading: false,
         skinUsageError: false,
@@ -98,21 +90,30 @@ Page({
     void this.loadSkinUsage();
     try {
       const [data, giftsData, membershipData, userinfoData] = await Promise.all([
-        api.points(),
-        api.gifts().catch(() => null),
-        api.membership().catch(() => null),
+        getPoints(force),
+        getGifts(force).catch(() => null),
+        getMembership(force).catch(() => null),
         api.userinfo().catch(() => null),
       ]);
       if (version !== this.requestVersion) return;
 
       let hotGifts: GiftRow[] = [];
       if (giftsData) {
-        setLastGifts(giftsData.gifts);
-        hotGifts = giftsData.gifts.slice(0, 3).map(mapGiftRow);
+        const giftList = asArray<GiftItem>(giftsData.gifts);
+        setLastGifts(giftList);
+        const unlockLevel = membershipData?.nextLevel?.name;
+        hotGifts = giftList
+          .slice(0, 3)
+          .map((gift) =>
+            mapGiftRow(gift, {
+              unlockText: unlockLevel ? `${unlockLevel}解锁` : "升级解锁",
+            })
+          );
       }
 
       const storedUser = getStoredUser();
       const avatar = userinfoData?.avatar || storedUser?.avatar || "";
+      const expiring = data.expiringSoon;
       this.setData({
         loading: false,
         loggedIn: true,
@@ -125,21 +126,20 @@ Page({
           ? resolveImageUrl(LEVEL_CARD_BG_IMAGES[membershipData.membershipLevel] ?? "")
           : "",
         hotGifts,
+        expiringSoonText: expiring ? formatPoints(expiring.points) : "",
+        expiringSoonDate: expiring ? formatDateOnly(expiring.date) : "",
       });
-      void this.loadExpiring(data.recent, version);
     } catch (e) {
       if (version !== this.requestVersion) return;
       const err = e as Error & { status?: number };
       if (err.status === 401) {
         this.skinRequestVersion += 1;
-        this.expiringPending = null;
-        this.expiringCacheKey = "";
-        this.expiringLoadedAt = 0;
         this.setData({
           loading: false,
           loggedIn: false,
           hotGifts: [],
-          expiring: [],
+          expiringSoonText: "",
+          expiringSoonDate: "",
           skinUsage: null,
           skinUsageLoading: false,
           skinUsageError: false,
@@ -170,77 +170,6 @@ Page({
 
   reloadSkinUsage() {
     if (this.data.loggedIn) void this.loadSkinUsage();
-  },
-
-  /**
-   * 收集 30 天内即将过期积分。流水未变化时缓存 5 分钟，避免每次返回首页都翻页扫描。
-   */
-  async loadExpiring(recent: PointLedgerItem[], version: number): Promise<void> {
-    if (version !== this.requestVersion) return;
-    const cacheKey = recent.length > 0 ? `${recent[0].id}:${recent.length}` : "empty";
-    if (
-      cacheKey === this.expiringCacheKey &&
-      Date.now() - this.expiringLoadedAt < EXPIRING_CACHE_TTL
-    ) return;
-    if (this.expiringLoading) {
-      this.expiringPending = { items: recent, version };
-      return;
-    }
-    this.expiringLoading = true;
-    try {
-      if (recent.length < 20) {
-        if (version !== this.requestVersion) return;
-        this.setData({ expiring: this.filterExpiring(recent) });
-        this.expiringCacheKey = cacheKey;
-        this.expiringLoadedAt = Date.now();
-        return;
-      }
-      const items: PointLedgerItem[] = [];
-      const cutoff = Date.now() - 190 * 24 * 60 * 60 * 1000;
-      let offset = 0;
-      for (let page = 0; page < 50; page++) {
-        const data = await api.pointsLedger(offset);
-        if (version !== this.requestVersion) return;
-        items.push(...data.items);
-        const oldest = data.items[data.items.length - 1];
-        if (!data.hasMore || !oldest || new Date(oldest.createdAt).getTime() < cutoff) break;
-        offset += data.items.length;
-      }
-      if (version !== this.requestVersion) return;
-      this.setData({ expiring: this.filterExpiring(items) });
-      this.expiringCacheKey = cacheKey;
-      this.expiringLoadedAt = Date.now();
-    } catch {
-      if (version === this.requestVersion) {
-        this.setData({ expiring: this.filterExpiring(recent) });
-      }
-    } finally {
-      this.expiringLoading = false;
-      const pending = this.expiringPending;
-      this.expiringPending = null;
-      if (pending) void this.loadExpiring(pending.items, pending.version);
-    }
-  },
-
-  filterExpiring(items: PointLedgerItem[]): ExpiringRow[] {
-    const now = Date.now();
-    const deadline = now + 30 * 24 * 60 * 60 * 1000;
-    return items
-      .filter((r) => {
-        if (!r.expiresAt || !r.remaining || r.remaining <= 0 || r.amount <= 0) return false;
-        const t = new Date(r.expiresAt).getTime();
-        return !isNaN(t) && t > now && t <= deadline;
-      })
-      .map((r) => {
-        const points = r.remaining ?? 0;
-        return {
-          id: r.id,
-          title: LEDGER_TYPE_LABELS[r.type] ?? r.type,
-          points,
-          pointsText: formatPoints(points),
-          expiresAt: formatDateOnly(r.expiresAt),
-        };
-      });
   },
 
   goLogin() {

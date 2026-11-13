@@ -22,25 +22,38 @@ export function formatPoints(value: number): string {
   return `${sign}${grouped}${decText ? `.${decText}` : ""}`;
 }
 
-export interface GiftRow extends GiftItem {
+export type GiftRow = Omit<GiftItem, "detail"> & {
   costText: string;
   priceText: string;
-  /** 可兑状态标签（仅可兑时展示；未解锁/积分不足时为空） */
+  /** 可兑/售罄状态标签 */
   statusText: string;
   statusClass: string;
   /** 所需积分文字的颜色类（不可兑时为 muted） */
   costClass: string;
+};
+
+export interface GiftRowOptions {
+  /** 等级不足时的解锁文案（如“银卡会员解锁”），由规则接口/会员数据生成 */
+  unlockText?: string;
 }
 
 /**
- * 礼品展示字段映射（首页精选 / 好礼列表共用）：
- * 可兑状态仅「可兑」展示标签，未解锁与积分不足统一弱化所需积分。
+ * 礼品展示字段映射（首页精选 / 好礼列表共用）。
+ * 列表页不把完整 detail 放进 setData；详情页仍使用缓存的原始礼品数据。
  */
-export function mapGiftRow(g: GiftItem): GiftRow {
+export function mapGiftRow(g: GiftItem, options: GiftRowOptions = {}): GiftRow {
+  const { detail: _detail, ...summary } = g;
+  const soldOut = g.stock === 0;
+  const locked = g.cost === null;
   let statusText = "";
   let statusClass = "";
   let costClass = "";
-  if (g.cost === null) {
+
+  if (soldOut) {
+    statusText = "已兑完";
+    statusClass = "gift-tag-soldout";
+    costClass = "muted";
+  } else if (locked) {
     costClass = "muted";
   } else if (g.affordable) {
     statusText = "可兑";
@@ -48,10 +61,15 @@ export function mapGiftRow(g: GiftItem): GiftRow {
   } else {
     costClass = "muted";
   }
+
   return {
-    ...g,
+    ...summary,
     image: g.image ? resolveImageUrl(g.image) : null,
-    costText: g.cost === null ? "银卡解锁" : `${formatPoints(g.cost)} 积分`,
+    costText: locked
+      ? options.unlockText ?? "升级解锁"
+      : soldOut
+        ? "已兑完"
+        : `${formatPoints(g.cost ?? 0)} 积分`,
     priceText: `参考价 ¥${formatPoints(g.priceYuan)}`,
     statusText,
     statusClass,
@@ -91,15 +109,39 @@ export const LEDGER_TYPE_LABELS: Record<string, string> = {
   BIRTHDAY: "生日礼遇",
   CHECKIN: "打卡奖励",
   REDEEM: "兑换扣减",
+  REDEEM_REFUND: "兑换撤销退分",
   EXPIRE: "积分过期",
   ADJUST: "平台调整",
 };
 
-/** 兑换状态文案 */
+/** 兑换状态文案（服务端 11 种状态） */
 export const REDEMPTION_STATUS_LABELS: Record<string, string> = {
   PENDING: "待发货",
   FULFILLED: "已发货",
+  COMPLETED: "已完成",
+  AFTER_SALES_REQUESTED: "售后审核中",
+  AFTER_SALES_APPROVED: "售后已通过",
+  AFTER_SALES_REJECTED: "售后未通过",
+  RETURNING: "退货运输中",
+  RETURNED: "已退货",
+  REFUNDED: "已退款",
+  AFTER_SALES_CLOSED: "售后已结束",
   CANCELLED: "已取消",
+};
+
+/** 兑换状态提示 */
+export const REDEMPTION_STATUS_HINTS: Record<string, string> = {
+  PENDING: "商家正在备货，发货后可查看物流",
+  FULFILLED: "商品已发货，物流动态见下方",
+  COMPLETED: "订单已完成，感谢您的支持",
+  AFTER_SALES_REQUESTED: "售后申请已提交，等待商家审核",
+  AFTER_SALES_APPROVED: "售后申请已通过，请按指引寄回商品",
+  AFTER_SALES_REJECTED: "售后申请未通过，如有疑问请联系客服",
+  RETURNING: "退货运输中，等待商家收货",
+  RETURNED: "商家已收到退货，等待退款",
+  REFUNDED: "退款已完成，积分已退回",
+  AFTER_SALES_CLOSED: "售后流程已结束",
+  CANCELLED: "兑换已取消，扣减积分已原路退回",
 };
 
 /** 消费补录：渠道选项（表单提交用，白名单与服务端一致） */
@@ -147,14 +189,6 @@ export const LEVEL_TEXT_COLORS: Record<string, string> = {
   SILVER: "#5f6368",
   GOLD: "#8a5a00",
   DIAMOND: "#4649a3",
-};
-
-/** 会员等级短名称（标签展示用） */
-export const LEVEL_NAME_LABELS: Record<string, string> = {
-  REGULAR: "普通会员",
-  SILVER: "银卡",
-  GOLD: "金卡",
-  DIAMOND: "钻石卡",
 };
 
 /**

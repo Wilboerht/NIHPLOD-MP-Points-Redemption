@@ -1,10 +1,8 @@
 import { api, ApiError } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
+import { SERVICE_EMAIL } from "../../utils/constants";
 import { formatDateTime } from "../../utils/format";
 import type { DeletionRequestInfo } from "../../utils/types";
-
-/** 客服邮箱（与官网注销引导文案一致） */
-const SERVICE_EMAIL = "service@nihplod.cn";
 
 interface DeletionView extends DeletionRequestInfo {
   scheduledText: string;
@@ -24,6 +22,8 @@ Page({
     codeCountdown: 0,
     codeSent: false,
     confirmed: false,
+    statusLoaded: false,
+    loadError: "",
     error: "",
     email: SERVICE_EMAIL,
   },
@@ -49,14 +49,33 @@ Page({
     void this.check();
   },
 
+  /** 下拉刷新 */
+  async onPullDownRefresh() {
+    try {
+      await this.check();
+    } finally {
+      wx.stopPullDownRefresh();
+    }
+  },
+
+  retryLoad() {
+    void this.check();
+  },
+
   async check() {
     if (this.checking) return;
     this.checking = true;
     try {
-      const loggedIn = await ensureSession();
-      if (!loggedIn) {
-        this.setData({ loading: false, loggedIn: false });
-        if (!this.loginPrompted) {
+      const session = await ensureSession();
+      if (!session.ok) {
+        this.setData({
+          loading: false,
+          loggedIn: false,
+          statusLoaded: false,
+          loadError:
+            session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+        });
+        if (session.reason === "need-login" && !this.loginPrompted) {
           this.loginPrompted = true;
           wx.navigateTo({ url: "/pages/login/login" });
         }
@@ -69,21 +88,27 @@ Page({
   },
 
   async load() {
-    this.setData({ loading: true, error: "" });
+    this.setData({ loading: true, loadError: "" });
     try {
       const data = await api.deletionStatus();
       this.setData({
         loading: false,
         loggedIn: true,
+        statusLoaded: true,
         request: data.request ? this.decorate(data.request) : null,
       });
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) {
-        this.setData({ loading: false, loggedIn: false });
+        this.setData({ loading: false, loggedIn: false, statusLoaded: false });
         return;
       }
-      this.setData({ loading: false, loggedIn: true, error: err.message || "加载失败" });
+      this.setData({
+        loading: false,
+        loggedIn: true,
+        statusLoaded: false,
+        loadError: err.message || "加载失败",
+      });
     }
   },
 

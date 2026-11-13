@@ -1,4 +1,25 @@
 import { bootstrap } from "./utils/auth";
+import { reportError } from "./utils/report";
+
+function setupUpdateManager(): void {
+  try {
+    const manager = wx.getUpdateManager();
+    manager.onUpdateReady(() => {
+      wx.showModal({
+        title: "发现新版本",
+        content: "新版本已准备好，是否重启应用？",
+        success: (res) => {
+          if (res.confirm) manager.applyUpdate();
+        },
+      });
+    });
+    manager.onUpdateFailed(() => {
+      // 新版本下载失败时静默，不影响当前版本使用
+    });
+  } catch {
+    // 低版本基础库没有更新管理器
+  }
+}
 
 App<IAppOption>({
   globalData: {
@@ -6,7 +27,20 @@ App<IAppOption>({
     navigationBarHeight: 44,
   },
 
+  onError(error) {
+    reportError("app:onError", error);
+  },
+
+  onUnhandledRejection(res) {
+    reportError("app:onUnhandledRejection", res.reason);
+  },
+
+  onPageNotFound() {
+    wx.switchTab({ url: "/pages/home/home" });
+  },
+
   onLaunch() {
+    setupUpdateManager();
     try {
       const info = wx.getWindowInfo();
       this.globalData.statusBarHeight = info.statusBarHeight ?? 0;

@@ -1,3 +1,6 @@
 {
-  "navigationBarTitleText": "地址信息"
+  "navigationBarTitleText": "地址信息",
+  "usingComponents": {
+    "error-state": "/components/error-state/error-state"
+  }
 }

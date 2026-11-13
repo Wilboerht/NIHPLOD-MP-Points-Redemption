@@ -1,0 +1,11 @@
+<view class="card error-state">
+  <view class="error-state-message">{{message}}</view>
+  <button
+    wx:if="{{showRetry}}"
+    class="ghost-btn error-state-retry"
+    aria-role="button"
+    bindtap="onRetry"
+  >
+    {{retryText}}
+  </button>
+</view>

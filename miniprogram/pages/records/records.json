@@ -4,6 +4,7 @@
   "enablePullDownRefresh": true,
   "backgroundTextStyle": "dark",
   "usingComponents": {
-    "app-image": "/components/app-image/app-image"
+    "app-image": "/components/app-image/app-image",
+    "error-state": "/components/error-state/error-state"
   }
 }

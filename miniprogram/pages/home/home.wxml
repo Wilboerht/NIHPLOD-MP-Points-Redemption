@@ -7,7 +7,7 @@
 <view class="container">
   <view wx:if="{{error}}" class="card error-card">
     <view>{{error}}</view>
-    <button class="ghost-btn retry-btn" aria-role="button" bindtap="load">重试</button>
+    <button class="ghost-btn retry-btn" aria-role="button" bindtap="retryLoad">重试</button>
   </view>
 
   <view wx:if="{{loading && !loggedIn}}" class="loading-block">加载中…</view>
@@ -84,11 +84,13 @@
       <view class="skin-go">前往测肤</view>
     </view>
 
-    <view wx:if="{{expiring.length > 0}}" class="card warn-card">
+    <view wx:if="{{expiringSoonText}}" class="card warn-card">
       <view class="card-title">即将过期</view>
-      <view wx:for="{{expiring}}" wx:key="id" class="row expiring-row">
-        <text class="small expiring-title">{{item.title}}</text>
-        <text class="danger small expiring-value">{{item.pointsText}} 积分 · {{item.expiresAt}} 过期</text>
+      <view class="row expiring-row">
+        <text class="small expiring-title">30 天内到期</text>
+        <text class="danger small expiring-value">
+          {{expiringSoonText}} 积分 · {{expiringSoonDate}} 过期
+        </text>
       </view>
     </view>
 

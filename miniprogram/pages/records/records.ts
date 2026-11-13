@@ -2,6 +2,7 @@ import { api, ApiError } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
 import { setLastRedemption } from "../../utils/cache";
 import { formatDateOnly, formatPoints, REDEMPTION_STATUS_LABELS, resolveImageUrl } from "../../utils/format";
+import { asArray } from "../../utils/guards";
 import type { RedemptionItem } from "../../utils/types";
 
 interface RedemptionRow extends RedemptionItem {
@@ -42,16 +43,26 @@ Page({
     }
   },
 
+  retryLoad() {
+    void this.refresh();
+  },
+
   async refresh() {
     if (this.refreshing) return;
     this.refreshing = true;
     const version = ++this.requestVersion;
     this.setData({ loading: true, error: "", loadMoreError: "", loadingMore: false });
     try {
-      const loggedIn = await ensureSession();
+      const session = await ensureSession();
       if (version !== this.requestVersion) return;
-      if (!loggedIn) {
-        this.setData({ loading: false, loggedIn: false, rows: [], hasMore: false });
+      if (!session.ok) {
+        this.setData({
+          loading: false,
+          loggedIn: false,
+          rows: [],
+          hasMore: false,
+          error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+        });
         return;
       }
       const data = await api.redemptions(0);
@@ -59,7 +70,7 @@ Page({
       this.setData({
         loading: false,
         loggedIn: true,
-        rows: this.mapRows(data.redemptions),
+        rows: this.mapRows(asArray<RedemptionItem>(data.redemptions)),
         hasMore: data.hasMore,
       });
     } catch (e) {
@@ -89,7 +100,9 @@ Page({
       const data = await api.redemptions(this.data.rows.length);
       if (version !== this.requestVersion) return;
       const existing = new Set(this.data.rows.map((row) => row.id));
-      const additions = this.mapRows(data.redemptions).filter((row) => !existing.has(row.id));
+      const additions = this.mapRows(asArray<RedemptionItem>(data.redemptions)).filter(
+        (row) => !existing.has(row.id)
+      );
       this.setData({
         rows: [...this.data.rows, ...additions],
         hasMore: data.hasMore,

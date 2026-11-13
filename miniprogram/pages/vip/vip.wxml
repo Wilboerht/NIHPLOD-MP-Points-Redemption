@@ -1,7 +1,7 @@
 <view class="container vip-page">
   <view wx:if="{{error}}" class="card error-card">
     <view>{{error}}</view>
-    <button class="btn-plain retry-btn" aria-role="button" bindtap="load">重试</button>
+    <button class="ghost-btn retry-btn" aria-role="button" bindtap="retryLoad">重试</button>
   </view>
 
   <view wx:if="{{loading && !loggedIn}}" class="loading-block">加载中…</view>

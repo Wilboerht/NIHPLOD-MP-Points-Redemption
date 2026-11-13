@@ -3,24 +3,37 @@ import { ensureSession } from "../../utils/auth";
 import { setLastGifts } from "../../utils/cache";
 import {
   formatPoints,
-  genRequestId,
+  maskPhone,
   REDEEM_ERROR_MESSAGES,
   resolveImageUrl,
 } from "../../utils/format";
+import {
+  clearRequestId,
+  getOrCreateRequestId,
+  hasRequestId,
+} from "../../utils/idempotency";
+import { asArray, asRecord } from "../../utils/guards";
+import { getGifts, getPointsRules, invalidateAfterRedeem } from "../../utils/store";
 import { subscribeShipped } from "../../utils/subscribe";
-import type { AddressItem, GiftItem } from "../../utils/types";
+import type { AddressItem, GiftItem, RedemptionItem } from "../../utils/types";
 
 type GiftView = GiftItem & { costText: string; priceText: string };
+type AddressRow = AddressItem & { phoneMasked: string };
+type BottomAction = "submit" | "vip" | "earn" | "none";
 
 Page({
   data: {
     loading: true,
     needLogin: false,
+    notFound: false,
     gift: null as GiftView | null,
-    addresses: [] as AddressItem[],
+    availableText: "0",
+    addresses: [] as AddressRow[],
     addressId: "",
     canRedeem: false,
     buttonText: "确认兑换",
+    bottomAction: "submit" as BottomAction,
+    unlockText: "升级解锁",
     submitting: false,
     error: "",
   },
@@ -28,13 +41,24 @@ Page({
   giftId: "",
   giftRequestVersion: 0,
   addressRequestVersion: 0,
-  /** 幂等请求号：进入页面生成一次，超时/网络失败重试复用；成功后清空 */
+  /** 幂等请求号：按用户+礼品持久化，成功后才清除 */
   requestId: "",
+  recentRedemption: null as RedemptionItem | null,
+  recentConfirmed: false,
+  leaveTimer: 0 as ReturnType<typeof setTimeout> | 0,
 
   onLoad(query: Record<string, string | undefined>) {
     this.giftId = query.id ?? "";
-    this.requestId = genRequestId();
     void this.loadGift();
+  },
+
+  onUnload() {
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = 0;
+  },
+
+  requestScope(): string {
+    return `redeem:${this.giftId}`;
   },
 
   onShow() {
@@ -48,44 +72,91 @@ Page({
     }
   },
 
+  retryLoad() {
+    void this.loadGift();
+  },
+
   async loadGift() {
     const version = ++this.giftRequestVersion;
-    const loggedIn = await ensureSession();
+    const session = await ensureSession();
     if (version !== this.giftRequestVersion) return;
-    if (!loggedIn) {
+    if (!session.ok) {
+      if (session.reason === "error") {
+        this.setData({
+          loading: false,
+          needLogin: false,
+          error: session.message || "网络异常，请稍后重试",
+        });
+        return;
+      }
       this.showLogin();
       return;
     }
     this.setData({ loading: true, needLogin: false, error: "" });
+    // 每次会话就绪后按当前用户解析未决 key（切换账号时不会复用旧用户 key）
+    this.requestId = getOrCreateRequestId(this.requestScope());
     try {
-      const data = await api.gifts();
+      const data = await getGifts();
       if (version !== this.giftRequestVersion) return;
-      setLastGifts(data.gifts);
-      const gift = data.gifts.find((g) => g.id === this.giftId) ?? null;
+      const giftList = asArray<GiftItem>(data.gifts);
+      setLastGifts(giftList);
+      const gift = giftList.find((g) => g.id === this.giftId) ?? null;
       if (!gift) {
         this.setData({
           loading: false,
+          notFound: true,
           gift: null,
           canRedeem: false,
-          error: "礼品不存在或已下架",
+          bottomAction: "none",
+          error: "",
         });
         return;
       }
-      const canRedeem = gift.cost !== null && gift.affordable;
+
+      let unlockText = "升级解锁";
+      if (gift.cost === null) {
+        const rules = await getPointsRules().catch(() => null);
+        if (version !== this.giftRequestVersion) return;
+        const unlockLevel = rules?.levels.find((level) => level.redeemRate !== null)?.name;
+        unlockText = unlockLevel ? `${unlockLevel}解锁` : "升级解锁";
+      }
+
+      const soldOut = gift.stock === 0;
+      let bottomAction: BottomAction = "submit";
+      let buttonText = "确认兑换";
+      if (soldOut) {
+        bottomAction = "none";
+        buttonText = "已兑完";
+      } else if (gift.cost === null) {
+        bottomAction = "vip";
+        buttonText = "查看会员权益";
+      } else if (!gift.affordable) {
+        bottomAction = "earn";
+        buttonText = "去赚积分";
+      }
+
       this.setData({
         loading: false,
+        notFound: false,
+        availableText: formatPoints(data.available),
         gift: {
           ...gift,
           image: gift.image ? resolveImageUrl(gift.image) : null,
           costText:
-            gift.cost === null ? "未解锁" : `${formatPoints(gift.cost)} 积分`,
+            gift.cost === null
+              ? unlockText
+              : soldOut
+                ? "已兑完"
+                : `${formatPoints(gift.cost)} 积分`,
           priceText: `¥${formatPoints(gift.priceYuan)}`,
         },
-        canRedeem,
-        buttonText:
-          gift.cost === null ? "银卡解锁后可兑换" : gift.affordable ? "确认兑换" : "积分不足",
+        canRedeem: bottomAction === "submit",
+        bottomAction,
+        unlockText,
+        buttonText,
       });
       await this.loadAddresses();
+      void this.loadRecentRedemption();
     } catch (e) {
       if (version !== this.giftRequestVersion) return;
       const err = e as ApiError;
@@ -106,6 +177,7 @@ Page({
       addresses: [],
       addressId: "",
       canRedeem: false,
+      bottomAction: "none",
       error: "",
     });
   },
@@ -115,7 +187,10 @@ Page({
     try {
       const data = await api.addresses();
       if (version !== this.addressRequestVersion) return;
-      const addresses = data.addresses;
+      const addresses: AddressRow[] = asArray<AddressItem>(data.addresses).map((item) => ({
+        ...item,
+        phoneMasked: maskPhone(item.phone),
+      }));
       const picked =
         addresses.find((a) => a.id === this.data.addressId) ??
         addresses.find((a) => a.isDefault) ??
@@ -132,6 +207,24 @@ Page({
     }
   },
 
+  /** 跨设备/本地 key 丢失时的二次防重：最近 24h 同商品兑换提醒 */
+  async loadRecentRedemption() {
+    try {
+      const data = await api.redemptions(0);
+      const giftId = this.giftId;
+      const now = Date.now();
+      this.recentRedemption =
+        asArray<RedemptionItem>(data.redemptions).find((item) => {
+          if (!item.productId || item.productId !== giftId) return false;
+          if (item.status === "CANCELLED" || item.status === "REFUNDED") return false;
+          const createdAt = new Date(item.createdAt).getTime();
+          return !isNaN(createdAt) && now - createdAt < 24 * 60 * 60 * 1000;
+        }) ?? null;
+    } catch {
+      this.recentRedemption = null;
+    }
+  },
+
   goLogin() {
     wx.navigateTo({ url: "/pages/login/login" });
   },
@@ -141,40 +234,66 @@ Page({
   },
 
   addAddress() {
+    if (this.data.addresses.length >= 20) {
+      wx.showToast({ title: "最多保存 20 个收货地址", icon: "none" });
+      return;
+    }
     wx.navigateTo({ url: "/pages/address-edit/address-edit" });
   },
 
-  async submit() {
-    const { gift, addressId, canRedeem, submitting } = this.data;
-    if (!gift || submitting) return;
-    if (!canRedeem) {
-      wx.showToast({
-        title: gift.cost === null ? "银卡解锁后可兑换" : "可用积分不足",
-        icon: "none",
-      });
-      return;
-    }
+  submit() {
+    const { gift, addressId, bottomAction, submitting } = this.data;
+    if (!gift || submitting || bottomAction !== "submit") return;
     if (!addressId) {
       wx.showToast({ title: "请先选择收货地址", icon: "none" });
       return;
     }
+    // 本地无未决 key 时，用最近 24h 同商品记录做跨设备防重提醒
+    if (!hasRequestId(this.requestScope()) && this.recentRedemption && !this.recentConfirmed) {
+      wx.showModal({
+        title: "重复兑换提醒",
+        content: "你最近兑换过该礼品，确定继续兑换吗？",
+        confirmText: "继续兑换",
+        success: (res) => {
+          if (!res.confirm) return;
+          this.recentConfirmed = true;
+          void this.doSubmit();
+        },
+      });
+      return;
+    }
+    void this.doSubmit();
+  },
+
+  async doSubmit() {
+    const { gift, addressId, submitting } = this.data;
+    if (!gift || !addressId || submitting) return;
     this.setData({ submitting: true });
     try {
-      // 订阅发货通知（用户点击内触发，尽力而为；未配置模板/拒绝订阅均不影响流程）
       await subscribeShipped();
 
-      // 复用同一 requestId：超时/网络失败重试时服务端可识别重复请求
-      const requestId = this.requestId || (this.requestId = genRequestId());
-      await api.redeem({
+      const scope = this.requestScope();
+      const requestId = this.requestId || getOrCreateRequestId(scope);
+      this.requestId = requestId;
+      const result = await api.redeem({
         productId: gift.id,
         addressId,
         requestId,
+        ...(gift.cost !== null ? { expectedPoints: gift.cost } : {}),
       });
+
+      // 服务端幂等已确认成功：清除本地未决 key，并失效积分/礼品缓存
+      clearRequestId(scope);
       this.requestId = "";
-      // 成功提示期间保持 submitting=true，避免 800ms 跳转窗口内重复提交
-      wx.showToast({ title: "兑换成功", icon: "success" });
-      setTimeout(() => {
-        // 记录页已不是 tab 页：redirectTo 替换当前确认页，返回时回到礼品详情
+      invalidateAfterRedeem();
+
+      wx.showToast({
+        title: result.duplicated ? "已兑换成功，请勿重复提交" : "兑换成功",
+        icon: "success",
+      });
+      if (this.leaveTimer) clearTimeout(this.leaveTimer);
+      this.leaveTimer = setTimeout(() => {
+        this.leaveTimer = 0;
         wx.redirectTo({ url: "/pages/records/records" });
       }, 800);
     } catch (e) {
@@ -183,11 +302,58 @@ Page({
       if (err.status === 401) {
         this.showLogin();
         wx.navigateTo({ url: "/pages/login/login" });
-      } else {
-        // 服务端已带 message；错误码文案兜底（网络抖动/网关错误等场景）
-        const friendly = REDEEM_ERROR_MESSAGES[err.code] ?? err.message;
-        wx.showToast({ title: friendly || "兑换失败", icon: "none" });
+        return;
+      }
+
+      if (err.code === "PRICE_CHANGED") {
+        const data = asRecord<{ points?: number }>(err.data);
+        const pointsText =
+          typeof data?.points === "number" ? `${formatPoints(data.points)} 积分` : "新的积分";
+        wx.showModal({
+          title: "所需积分已调整",
+          content: `当前兑换所需 ${pointsText}，请确认最新信息后重试。`,
+          showCancel: false,
+          success: () => void this.loadGift(),
+        });
+        return;
+      }
+
+      if (err.code === "REDEMPTION_LIMIT_REACHED") {
+        const data = asRecord<{
+          limit?: number;
+          windowDays?: number | null;
+          remaining?: number;
+        }>(err.data);
+        const windowText = data?.windowDays ? `每 ${data.windowDays} 天` : "";
+        const limitText = data?.limit ? `${windowText}最多兑换 ${data.limit} 件` : "已达兑换上限";
+        const remainingText =
+          typeof data?.remaining === "number" ? `，剩余 ${data.remaining} 件` : "";
+        wx.showToast({ title: `${limitText}${remainingText}`, icon: "none" });
+        return;
+      }
+
+      // 服务端已带 message；错误码文案兜底（网络抖动/网关错误等场景）
+      const friendly = REDEEM_ERROR_MESSAGES[err.code] ?? err.message;
+      wx.showToast({ title: friendly || "兑换失败", icon: "none" });
+      if (err.code === "OUT_OF_STOCK" || err.code === "NOT_ELIGIBLE") {
+        void this.loadGift();
       }
     }
+  },
+
+  goVip() {
+    wx.navigateTo({ url: "/pages/vip/vip" });
+  },
+
+  goEarnPoints() {
+    wx.navigateTo({ url: "/pages/spent-adjustments/spent-adjustments" });
+  },
+
+  manageAddress() {
+    wx.navigateTo({ url: "/pages/addresses/addresses" });
+  },
+
+  goGifts() {
+    wx.switchTab({ url: "/pages/gifts/gifts" });
   },
 });

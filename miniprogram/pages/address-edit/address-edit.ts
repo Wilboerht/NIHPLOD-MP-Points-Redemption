@@ -18,8 +18,17 @@ Page({
     loggedIn: false,
     needLogin: false,
     notFound: false,
+    loaded: false,
+    loadError: false,
     error: "",
     errorField: "" as "" | AddressErrorField,
+  },
+
+  saveTimer: 0 as ReturnType<typeof setTimeout> | 0,
+
+  onUnload() {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = 0;
   },
 
   onLoad(query: Record<string, string | undefined>) {
@@ -33,43 +42,66 @@ Page({
     if (this.data.needLogin && !this.data.loading) void this.load();
   },
 
+  retryLoad() {
+    void this.load();
+  },
+
   async load() {
-    this.setData({ loading: true, error: "", notFound: false });
-    const loggedIn = await ensureSession();
-    if (!loggedIn) {
-      this.setData({ loading: false, loggedIn: false, needLogin: true });
+    this.setData({
+      loading: true,
+      error: "",
+      errorField: "",
+      notFound: false,
+      loadError: false,
+      loaded: false,
+    });
+    const session = await ensureSession();
+    if (!session.ok) {
+      this.setData({
+        loading: false,
+        loggedIn: false,
+        needLogin: session.reason === "need-login",
+        loadError: session.reason === "error",
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+      });
       return;
     }
     this.setData({ loggedIn: true, needLogin: false });
     const id = this.data.id;
     if (!id) {
-      this.setData({ loading: false });
+      this.setData({ loading: false, loaded: true });
       return;
     }
     try {
       const data = await api.addresses();
       const address = data.addresses.find((a: AddressItem) => a.id === id);
       if (!address) {
-        this.setData({ loading: false, notFound: true });
+        this.setData({ loading: false, notFound: true, loaded: true });
         return;
       }
+      // 服务端 region 是自由字符串；仅在能稳定拆成 3 段时回填 picker
+      const parts = address.region.split(/[\s,，]+/).filter(Boolean);
       this.setData({
         loading: false,
+        loaded: true,
         recipient: address.recipient,
         phone: address.phone,
         region: address.region,
-        regionArray: address.region.split(/[\s,，]+/).filter(Boolean),
+        regionArray: parts.length === 3 ? parts : [],
         detail: address.detail,
         isDefault: address.isDefault,
       });
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) {
-        this.setData({ loggedIn: false, needLogin: true });
+        this.setData({ loggedIn: false, needLogin: true, loading: false });
       } else {
-        this.setData({ error: err.message || "地址加载失败" });
+        this.setData({
+          loadError: true,
+          error: err.message || "地址加载失败",
+          loading: false,
+        });
       }
-      this.setData({ loading: false });
     }
   },
 
@@ -144,7 +176,9 @@ Page({
         await api.createAddress(payload);
       }
       wx.showToast({ title: "已保存", icon: "success" });
-      setTimeout(() => {
+      if (this.saveTimer) clearTimeout(this.saveTimer);
+      this.saveTimer = setTimeout(() => {
+        this.saveTimer = 0;
         wx.navigateBack({
           delta: 1,
           fail: () => this.setData({ saving: false }),

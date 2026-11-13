@@ -9,7 +9,10 @@
 
 <view class="container gift-detail" wx:elif="{{gift}}">
   <view wx:if="{{loading}}" class="refresh-note muted small">正在更新礼品信息…</view>
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <view wx:if="{{error}}" class="card error-card">
+    <view>{{error}}</view>
+    <button class="ghost-btn empty-action" aria-role="button" bindtap="retry">重试</button>
+  </view>
 
   <view class="gallery-wrap">
     <swiper
@@ -19,16 +22,21 @@
       bindchange="onSwiperChange"
     >
       <swiper-item wx:for="{{images}}" wx:key="*this">
-        <app-image
-          custom-class="gallery-image"
-          src="{{item}}"
-          mode="aspectFit"
-          alt="{{gift.name}}"
+        <view
+          class="gallery-slide"
           data-index="{{index}}"
           aria-role="button"
           aria-label="预览{{gift.name}}图片"
           bindtap="previewImage"
-        />
+        >
+          <app-image
+            custom-class="gallery-image"
+            src="{{item}}"
+            mode="aspectFit"
+            alt="{{gift.name}}"
+            lazy="{{true}}"
+          />
+        </view>
       </swiper-item>
     </swiper>
     <view wx:else class="gallery gallery-placeholder">NIHPLOD</view>
@@ -124,7 +132,12 @@
       <view class="bar-cost-label">所需积分</view>
       <view class="bar-cost-value">{{gift.costText}}</view>
     </view>
-    <button class="btn-primary submit-btn" disabled="{{!canRedeem}}" aria-role="button" bindtap="goRedeem">
+    <button
+      class="btn-primary submit-btn"
+      disabled="{{primaryAction === 'none'}}"
+      aria-role="button"
+      bindtap="onPrimaryAction"
+    >
       {{buttonText}}
     </button>
   </view>

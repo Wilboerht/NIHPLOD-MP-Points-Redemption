@@ -1,4 +1,16 @@
 <view class="container new-page">
+  <error-state
+    wx:if="{{sessionError}}"
+    message="{{sessionError}}"
+    bindretry="retrySession"
+  />
+  <error-state
+    wx:elif="{{pendingBlocked}}"
+    message="已有 2 条待审核申请，暂不可提交"
+    retry-text="查看补录记录"
+    bindretry="goHistory"
+  />
+
   <view class="card form-card">
     <view class="form-row">
       <text class="label"><text class="required">*</text>购买渠道</text>
@@ -86,21 +98,25 @@
 
     <view class="proof-grid">
       <view wx:for="{{images}}" wx:key="raw" class="proof-item">
-        <app-image
+        <view
           wx:if="{{item.display}}"
-          custom-class="proof-img"
-          src="{{item.display}}"
-          mode="aspectFill"
-          fallback="已上传"
-          alt="消费补录凭证"
+          class="proof-item-media"
           data-current="{{item.display}}"
           aria-role="button"
+          aria-label="预览消费补录凭证"
           bindtap="previewImage"
-        />
+        >
+          <app-image
+            custom-class="proof-img"
+            src="{{item.display}}"
+            mode="aspectFill"
+            fallback="已上传"
+            alt="消费补录凭证"
+          />
+        </view>
         <view
           wx:else
           class="proof-img proof-img-private"
-          data-current="{{item.display}}"
         >已上传</view>
         <view
           class="proof-delete"
@@ -125,10 +141,19 @@
     <view wx:if="{{images.length >= maxImages}}" class="muted small proof-limit">已达上传上限，如需更换请先删除</view>
   </view>
 
-  <view wx:if="{{error && !errorField}}" class="card error-card">{{error}}</view>
+  <view
+    wx:if="{{error && !errorField && !sessionError && !pendingBlocked}}"
+    class="card error-card"
+  >{{error}}</view>
 
   <view class="bottom-bar bottom-bar-fade">
-    <button class="btn-primary submit-btn" loading="{{saving}}" disabled="{{saving || uploading}}" aria-role="button" bindtap="submit">
+    <button
+      class="btn-primary submit-btn"
+      loading="{{saving}}"
+      disabled="{{saving || uploading || pendingBlocked || !sessionReady}}"
+      aria-role="button"
+      bindtap="submit"
+    >
       提交申请
     </button>
   </view>

@@ -1,5 +1,5 @@
 <view class="container">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{error}}" message="{{error}}" bindretry="retryLoad" />
 
   <view wx:if="{{loading && !loggedIn}}" class="loading-block">加载中…</view>
 
@@ -18,6 +18,7 @@
           <view class="ledger-left">
             <view class="ledger-title">{{item.typeLabel}}</view>
             <view class="muted small ledger-sub">{{item.dateText}}{{item.note ? ' · ' + item.note : ''}}</view>
+            <view wx:if="{{item.expiryText}}" class="muted small ledger-expiry">{{item.expiryText}}</view>
           </view>
           <text class="ledger-amount {{item.amount > 0 ? 'plus' : 'minus'}}">{{item.amountText}}</text>
         </view>

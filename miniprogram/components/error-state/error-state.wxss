@@ -1,0 +1,13 @@
+.error-state {
+  text-align: center;
+}
+
+.error-state-message {
+  color: #b24743;
+  line-height: 1.6;
+}
+
+.error-state-retry {
+  margin-top: 24rpx;
+  min-width: 200rpx;
+}

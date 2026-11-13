@@ -9,7 +9,9 @@
  */
 import { api, ApiError } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
+import { MP_CLIENT_ID } from "../../utils/env";
 import { formatDateTime } from "../../utils/format";
+import { asArray } from "../../utils/guards";
 import type {
   LoginHistoryItem,
   SecurityAuthorizationItem,
@@ -35,16 +37,15 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 /** 当前小程序登录使用的身份 provider：不允许在小程序内解绑 */
 const CURRENT_LOGIN_PROVIDER = "wechat_miniprogram";
-/** 当前小程序 OAuth clientId：用于区分积分/测肤两个小程序身份 */
-const CURRENT_LOGIN_CLIENT_ID = "wechat-mp-points";
 
 /** 微信小程序身份展示名（同一 provider 下按 clientId 区分来源） */
 function identityLabel(item: SecurityIdentityItem): string {
   if (item.provider !== CURRENT_LOGIN_PROVIDER) {
     return PROVIDER_LABELS[item.provider] ?? item.provider;
   }
-  if (item.mpClientId === "wechat-mp-points") return "微信小程序（积分商城）";
+  if (item.mpClientId === MP_CLIENT_ID) return "微信小程序（积分商城）";
   if (item.mpClientId === "wechat-mp-skin") return "微信小程序（肌智派）";
+  if (!item.mpClientId) return "微信小程序（来源未知）";
   return "微信小程序";
 }
 
@@ -83,6 +84,7 @@ Page({
     active: "devices" as SegmentKey,
     loading: true,
     needLogin: false,
+    sessionReady: false,
     error: "",
     devices: [] as DeviceView[],
     authorizations: [] as AuthorizationView[],
@@ -115,6 +117,31 @@ Page({
     }
   },
 
+  /** 下拉刷新当前分段 */
+  async onPullDownRefresh() {
+    try {
+      if (!this.data.sessionReady) {
+        await this.init();
+        return;
+      }
+      const key = this.data.active;
+      this.loaded[key] = false;
+      await this.loadSegment(key);
+    } finally {
+      wx.stopPullDownRefresh();
+    }
+  },
+
+  retryActive() {
+    if (!this.data.sessionReady) {
+      void this.init();
+      return;
+    }
+    const key = this.data.active;
+    this.loaded[key] = false;
+    void this.loadSegment(key);
+  },
+
   resetSegments() {
     (Object.keys(this.loaded) as SegmentKey[]).forEach((key) => {
       this.loaded[key] = false;
@@ -130,20 +157,33 @@ Page({
   },
 
   async init() {
-    const loggedIn = await ensureSession();
-    if (!loggedIn) {
+    const session = await ensureSession();
+    if (!session.ok) {
       this.resetSegments();
-      this.setData({ loading: false, needLogin: true });
+      this.setData({
+        loading: false,
+        needLogin: session.reason === "need-login",
+        sessionReady: false,
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+      });
       return;
     }
     if (this.data.needLogin) this.resetSegments();
-    this.setData({ needLogin: false });
+    this.setData({ needLogin: false, sessionReady: true });
     await this.loadSegment(this.data.active);
   },
 
   onSwitchSegment(e: WechatMiniprogram.TouchEvent) {
     const key = e.currentTarget.dataset.key as SegmentKey;
-    if (key === this.data.active) return;
+    if (key === this.data.active) {
+      // 当前分段失败时，点击当前 tab 也可重试
+      if (this.data.error) this.retryActive();
+      return;
+    }
+    if (!this.data.sessionReady) {
+      void this.init();
+      return;
+    }
     this.setData({ active: key, error: "" });
     if (!this.loaded[key]) void this.loadSegment(key);
   },
@@ -160,35 +200,45 @@ Page({
       } = {};
       if (key === "devices") {
         const data = await api.securityDevices();
-        patch.devices = data.devices.map((d) => ({
+        patch.devices = asArray<SecurityDeviceItem>(data.devices).map((d) => ({
           ...d,
           lastActiveText: formatDateTime(d.lastActiveAt),
         }));
       } else if (key === "authorizations") {
         const data = await api.securityAuthorizations();
-        patch.authorizations = data.authorizations.map((a) => ({
-          ...a,
-          scopesText: a.scopes.length > 0 ? a.scopes.join(" / ") : "—",
-          createdText: formatDateTime(a.createdAt),
-        }));
+        patch.authorizations = asArray<SecurityAuthorizationItem>(data.authorizations).map((a) => {
+          const scopes = asArray<string>(a.scopes);
+          return {
+            ...a,
+            scopes,
+            scopesText: scopes.length > 0 ? scopes.join(" / ") : "—",
+            createdText: formatDateTime(a.createdAt),
+          };
+        });
       } else if (key === "bindings") {
         const data = await api.securityIdentities();
-        patch.identities = data.identities.map((i) => {
-          // 旧服务端不返回 mpClientId 时保持全阻断兜底，避免误删当前登录方式
+        patch.identities = asArray<SecurityIdentityItem>(data.identities).map((i) => {
+          // 新服务端返回 isCurrentLogin；旧服务端按精确 clientId 匹配。
+          // mpClientId 为 null 的历史身份来源未知，保守禁止解绑。
           const isCurrentLogin =
-            i.provider === CURRENT_LOGIN_PROVIDER &&
-            (i.mpClientId ? i.mpClientId === CURRENT_LOGIN_CLIENT_ID : true);
+            typeof i.isCurrentLogin === "boolean"
+              ? i.isCurrentLogin
+              : i.provider === CURRENT_LOGIN_PROVIDER &&
+                !!i.mpClientId &&
+                i.mpClientId === MP_CLIENT_ID;
+          const unknownMiniProgram =
+            i.provider === CURRENT_LOGIN_PROVIDER && !i.mpClientId;
           return {
             ...i,
             providerLabel: identityLabel(i),
             createdText: formatDateTime(i.createdAt),
             isCurrentLogin,
-            canUnbind: i.canUnbind && !isCurrentLogin,
+            canUnbind: i.canUnbind && !isCurrentLogin && !unknownMiniProgram,
           };
         });
       } else {
         const data = await api.securityLoginHistory();
-        patch.history = data.attempts.map((h) => ({
+        patch.history = asArray<LoginHistoryItem>(data.attempts).map((h) => ({
           ...h,
           typeLabel: LOGIN_TYPE_LABELS[h.type] ?? h.type,
           dateText: formatDateTime(h.createdAt),
@@ -209,7 +259,13 @@ Page({
         return;
       }
       if (this.data.active === key) {
-        this.setData({ loading: false, error: err.message || "加载失败" });
+        this.setData({
+          loading: false,
+          error:
+            err.code === "insufficient_scope"
+              ? "当前登录未开通安全中心权限，请联系客服"
+              : err.message || "加载失败",
+        });
       }
     }
   },
@@ -304,7 +360,13 @@ Page({
       this.setData({ needLogin: true, loading: false });
       return;
     }
-    wx.showToast({ title: err.message || "操作失败，请稍后重试", icon: "none" });
+    wx.showToast({
+      title:
+        err.code === "insufficient_scope"
+          ? "当前登录未开通安全中心权限"
+          : err.message || "操作失败，请稍后重试",
+      icon: "none",
+    });
   },
 
   goAccountDeletion() {

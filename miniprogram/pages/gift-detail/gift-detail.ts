@@ -1,37 +1,15 @@
-import { api, ApiError } from "../../utils/api";
+import { ApiError } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
 import { findLastGift, setLastGifts } from "../../utils/cache";
 import { formatPoints, resolveImageUrl } from "../../utils/format";
+import { asArray } from "../../utils/guards";
+import { decoratePurchaseLink, type PurchaseLinkView } from "../../utils/purchase";
+import { getGifts, getPointsRules } from "../../utils/store";
 import type { GiftItem, GiftPurchaseLink } from "../../utils/types";
+import { enableTimelineShare } from "../../utils/ui";
 
 type GiftView = GiftItem & { costText: string; priceText: string };
-type PurchaseLinkView = GiftPurchaseLink & { icon: string; actionLabel: string };
-
-const PURCHASE_PLATFORM_ICONS: Record<string, string> = {
-  tmall: "/images/platforms/tmall.svg",
-  xiaohongshu: "/images/platforms/xiaohongshu.svg",
-  douyin: "/images/platforms/douyin.svg",
-};
-
-function decoratePurchaseLink(link: GiftPurchaseLink): PurchaseLinkView {
-  const platform = link.platform.trim().toLowerCase();
-  let key = link.platformKey?.trim().toLowerCase() ?? "";
-  if (!key) {
-    if (platform.includes("天猫") || platform.includes("tmall")) key = "tmall";
-    else if (platform.includes("小红书") || platform.includes("xiaohongshu") || platform.includes("xhs")) {
-      key = "xiaohongshu";
-    } else if (platform.includes("抖音") || platform.includes("douyin") || platform.includes("tiktok")) {
-      key = "douyin";
-    } else if (platform.includes("微信小店") || platform.includes("微信小铺")) {
-      key = "wechat-shop";
-    }
-  }
-  return {
-    ...link,
-    icon: PURCHASE_PLATFORM_ICONS[key] ?? "",
-    actionLabel: `在${link.platform}购买`,
-  };
-}
+type PrimaryAction = "redeem" | "vip" | "earn" | "none";
 
 Page({
   data: {
@@ -45,7 +23,9 @@ Page({
     benefits: [] as string[],
     purchaseLinks: [] as PurchaseLinkView[],
     canRedeem: false,
+    primaryAction: "redeem" as PrimaryAction,
     buttonText: "立即兑换",
+    unlockText: "升级解锁",
     canExpandIngredients: false,
     canExpandUsage: false,
     expandedDetails: {
@@ -62,6 +42,7 @@ Page({
 
   onLoad(query: Record<string, string | undefined>) {
     this.giftId = query.id ?? "";
+    enableTimelineShare();
     void this.load(false);
   },
 
@@ -79,29 +60,46 @@ Page({
       this.setData({ loading: false, notFound: true, gift: null });
       return;
     }
-    // 分享/订阅消息可冷启动直达本页：等待启动期登录完成，未登录时展示登录引导
-    const loggedIn = await ensureSession();
+    // 分享/订阅消息可冷启动直达本页：等待启动期登录完成
+    const session = await ensureSession();
     if (version !== this.requestVersion) return;
-    if (!loggedIn) {
+    if (!session.ok) {
+      if (session.reason === "error") {
+        this.setData({
+          loading: false,
+          needLogin: false,
+          error: session.message || "网络异常，请稍后重试",
+        });
+        return;
+      }
       this.showLogin();
       return;
     }
     this.setData({ loading: true, needLogin: false, error: "" });
     try {
-      // force=true 时跳过缓存，确保兑换后返回拿到最新积分/可兑状态
+      // force=true 时跳过缓存，确保兑换后返回拿到最新积分/库存/可兑状态
       let gift = force ? null : findLastGift(this.giftId);
       if (!gift) {
-        const data = await api.gifts();
+        const data = await getGifts(force);
         if (version !== this.requestVersion) return;
-        setLastGifts(data.gifts);
-        gift = data.gifts.find((g) => g.id === this.giftId) ?? null;
+        const giftList = asArray<GiftItem>(data.gifts);
+        setLastGifts(giftList);
+        gift = giftList.find((g) => g.id === this.giftId) ?? null;
       }
       if (!gift) {
-        // 强制刷新时清除旧详情，避免下架后仍展示缓存内容
         this.setData({ loading: false, notFound: true, gift: null, canRedeem: false });
         return;
       }
-      const detailImages = (gift.detail?.images ?? [])
+
+      let unlockText = "升级解锁";
+      if (gift.cost === null) {
+        const rules = await getPointsRules().catch(() => null);
+        if (version !== this.requestVersion) return;
+        const unlockLevel = rules?.levels.find((level) => level.redeemRate !== null)?.name;
+        unlockText = unlockLevel ? `${unlockLevel}解锁` : "升级解锁";
+      }
+
+      const detailImages = asArray<{ url: string }>(gift.detail?.images)
         .map((i) => resolveImageUrl(i.url))
         .filter(Boolean);
       const images =
@@ -110,7 +108,21 @@ Page({
           : gift.image
             ? [resolveImageUrl(gift.image)]
             : [];
-      const canRedeem = gift.cost !== null && gift.affordable;
+
+      const soldOut = gift.stock === 0;
+      let primaryAction: PrimaryAction = "redeem";
+      let buttonText = "立即兑换";
+      if (soldOut) {
+        primaryAction = "none";
+        buttonText = "已兑完";
+      } else if (gift.cost === null) {
+        primaryAction = "vip";
+        buttonText = "升级会员";
+      } else if (!gift.affordable) {
+        primaryAction = "earn";
+        buttonText = "去赚积分";
+      }
+
       const ingredients = gift.detail?.ingredients ?? "";
       const usage = gift.detail?.usage ?? "";
       const shouldExpand = (text: string) => text.length > 160 || text.split(/\r?\n/).length > 3;
@@ -120,16 +132,24 @@ Page({
         error: "",
         gift: {
           ...gift,
-          costText: gift.cost === null ? "银卡解锁" : `${formatPoints(gift.cost)} 积分`,
+          costText:
+            gift.cost === null
+              ? unlockText
+              : soldOut
+                ? "已兑完"
+                : `${formatPoints(gift.cost)} 积分`,
           priceText: `¥${formatPoints(gift.priceYuan)}`,
         },
         images,
         current: 0,
-        // 核心功效标签（detail 全量下发，按需渲染）
-        benefits: gift.detail?.benefits ?? [],
-        purchaseLinks: (gift.detail?.purchaseLinks ?? []).map(decoratePurchaseLink),
-        canRedeem,
-        buttonText: gift.cost === null ? "升级后解锁" : gift.affordable ? "立即兑换" : "积分不足",
+        benefits: asArray<string>(gift.detail?.benefits),
+        purchaseLinks: asArray<GiftPurchaseLink>(gift.detail?.purchaseLinks).map(
+          decoratePurchaseLink
+        ),
+        canRedeem: primaryAction === "redeem",
+        primaryAction,
+        buttonText,
+        unlockText,
         canExpandIngredients: shouldExpand(ingredients),
         canExpandUsage: shouldExpand(usage),
         expandedDetails: {
@@ -162,6 +182,7 @@ Page({
       benefits: [],
       purchaseLinks: [],
       canRedeem: false,
+      primaryAction: "none",
       error: "",
     });
   },
@@ -201,10 +222,32 @@ Page({
     wx.previewImage({ urls, current: urls[index] ?? urls[0] });
   },
 
+  onPrimaryAction() {
+    const action = this.data.primaryAction;
+    if (action === "redeem") {
+      this.goRedeem();
+      return;
+    }
+    if (action === "vip") {
+      this.goVip();
+      return;
+    }
+    if (action === "earn") {
+      this.goEarnPoints();
+    }
+  },
+
   goRedeem() {
-    // 按钮已禁用，此为防御分支
     if (!this.data.canRedeem) return;
     wx.navigateTo({ url: `/pages/redeem/redeem?id=${this.giftId}` });
+  },
+
+  goVip() {
+    wx.navigateTo({ url: "/pages/vip/vip" });
+  },
+
+  goEarnPoints() {
+    wx.navigateTo({ url: "/pages/spent-adjustments/spent-adjustments" });
   },
 
   openPurchaseLink(e: WechatMiniprogram.TouchEvent) {
@@ -237,7 +280,10 @@ Page({
   },
 
   copyPurchaseLink(url: string) {
-    if (!url) return;
+    if (!url) {
+      wx.showToast({ title: "暂无可跳转链接", icon: "none" });
+      return;
+    }
     wx.setClipboardData({
       data: url,
       success: () => {
@@ -256,6 +302,9 @@ Page({
 
   onShareTimeline() {
     const name = this.data.gift?.name ?? "积分好礼";
-    return { title: `${name} · NIHPLOD 积分礼遇` };
+    return {
+      title: `${name} · NIHPLOD 积分礼遇`,
+      query: `id=${encodeURIComponent(this.giftId)}`,
+    };
   },
 });

@@ -4,24 +4,36 @@ import { getLastRedemption } from "../../utils/cache";
 import {
   formatDateTime,
   formatPoints,
+  maskPhone,
+  REDEMPTION_STATUS_HINTS,
   REDEMPTION_STATUS_LABELS,
   resolveImageUrl,
 } from "../../utils/format";
-import type { RedemptionItem, TrackingData, TrackingRoute } from "../../utils/types";
+import { asArray } from "../../utils/guards";
+import type {
+  RedemptionDetail,
+  RedemptionEvent,
+  TrackingData,
+  TrackingRoute,
+} from "../../utils/types";
 
-interface ItemView extends RedemptionItem {
+interface ItemView extends RedemptionDetail {
   statusText: string;
   statusHint: string;
   dateText: string;
   pointsText: string;
   imageUrl: string | null;
+  phoneMasked: string;
+  protectionText: string;
+  refundText: string;
 }
 
-const STATUS_HINTS: Record<string, string> = {
-  PENDING: "商家正在备货，发货后可查看物流",
-  FULFILLED: "商品已发货，物流动态见下方",
-  CANCELLED: "兑换已取消，扣减积分已原路退回",
-};
+interface EventRow {
+  id: string;
+  title: string;
+  time: string;
+  reason: string;
+}
 
 /** 轨迹行：字段可能重复（同一时刻多条），预生成稳定 key 供 wx:for 使用 */
 interface TrackingRow extends TrackingRoute {
@@ -33,6 +45,7 @@ Page({
     loading: true,
     needLogin: false,
     item: null as ItemView | null,
+    eventRows: [] as EventRow[],
     tracking: null as (TrackingData & { rows: TrackingRow[] }) | null,
     trackingLoading: false,
     trackingMessage: "",
@@ -59,20 +72,42 @@ Page({
       return;
     }
 
-    const loggedIn = await ensureSession();
+    const session = await ensureSession();
     if (version !== this.requestVersion) return;
-    if (!loggedIn) {
+    if (!session.ok) {
+      if (session.reason === "error") {
+        this.setData({
+          loading: false,
+          needLogin: false,
+          error: session.message || "网络异常，请稍后重试",
+        });
+        return;
+      }
       this.showLogin();
       return;
     }
 
-    const cached = getLastRedemption();
-    if (cached && cached.id === this.redemptionId) {
-      this.setData({ loading: false, item: this.decorate(cached) });
+    try {
+      const detail = await api.redemptionDetail(this.redemptionId);
+      if (version !== this.requestVersion) return;
+      const cached = getLastRedemption();
+      const cachedImage =
+        cached && cached.id === this.redemptionId ? cached.image : null;
+      this.setData({
+        loading: false,
+        item: this.decorate(detail, cachedImage),
+        eventRows: this.mapEvents(detail.events),
+      });
       void this.loadTracking();
-      return;
+    } catch (e) {
+      if (version !== this.requestVersion) return;
+      const err = e as ApiError;
+      if (err.status === 401) {
+        this.showLogin();
+        return;
+      }
+      this.setData({ loading: false, error: err.message || "加载失败" });
     }
-    if (await this.loadFromList(version)) void this.loadTracking();
   },
 
   showLogin() {
@@ -80,6 +115,7 @@ Page({
       loading: false,
       needLogin: true,
       item: null,
+      eventRows: [],
       tracking: null,
       trackingLoading: false,
       trackingMessage: "",
@@ -87,44 +123,31 @@ Page({
     });
   },
 
-  decorate(item: RedemptionItem): ItemView {
+  decorate(item: RedemptionDetail, cachedImage: string | null): ItemView {
+    const image = item.image || cachedImage;
     return {
       ...item,
       statusText: REDEMPTION_STATUS_LABELS[item.status] ?? item.status,
-      statusHint: STATUS_HINTS[item.status] ?? "",
+      statusHint: REDEMPTION_STATUS_HINTS[item.status] ?? "",
       dateText: formatDateTime(item.createdAt),
       pointsText: `-${formatPoints(item.points)} 积分`,
-      imageUrl: item.image ? resolveImageUrl(item.image) : null,
+      imageUrl: image ? resolveImageUrl(image) : null,
+      phoneMasked: item.phone ? maskPhone(item.phone) : "",
+      protectionText:
+        item.protectionActive && item.fulfillableAt
+          ? `售后保护期至 ${formatDateTime(item.fulfillableAt)}`
+          : "",
+      refundText: item.refundedPoints ? `已退回 ${formatPoints(item.refundedPoints)} 积分` : "",
     };
   },
 
-  async loadFromList(version: number): Promise<boolean> {
-    try {
-      let offset = 0;
-      while (version === this.requestVersion) {
-        const data = await api.redemptions(offset);
-        if (version !== this.requestVersion) return false;
-        const item = data.redemptions.find((r) => r.id === this.redemptionId);
-        if (item) {
-          this.setData({ loading: false, item: this.decorate(item) });
-          return true;
-        }
-        if (!data.hasMore || data.redemptions.length === 0) break;
-        offset += data.redemptions.length;
-      }
-      if (version !== this.requestVersion) return false;
-      this.setData({ loading: false, error: "兑换记录不存在" });
-      return false;
-    } catch (e) {
-      if (version !== this.requestVersion) return false;
-      const err = e as ApiError;
-      if (err.status === 401) {
-        this.showLogin();
-        return false;
-      }
-      this.setData({ loading: false, error: err.message || "加载失败" });
-      return false;
-    }
+  mapEvents(events: RedemptionEvent[] | undefined): EventRow[] {
+    return asArray<RedemptionEvent>(events).map((event) => ({
+      id: event.id,
+      title: REDEMPTION_STATUS_LABELS[event.toStatus] ?? event.toStatus,
+      time: formatDateTime(event.createdAt),
+      reason: event.reasonText || event.reasonCode || "",
+    }));
   },
 
   async loadTracking() {
@@ -134,7 +157,7 @@ Page({
     try {
       const data = await api.tracking(this.redemptionId);
       if (version !== this.requestVersion) return;
-      const rows: TrackingRow[] = (data.routes ?? [])
+      const rows: TrackingRow[] = asArray<TrackingRoute>(data.routes)
         .slice()
         .reverse()
         .map((route, index) => ({ ...route, key: `${index}` }));
@@ -163,6 +186,10 @@ Page({
 
   retry() {
     void this.load();
+  },
+
+  retryTracking() {
+    void this.loadTracking();
   },
 
   goLogin() {

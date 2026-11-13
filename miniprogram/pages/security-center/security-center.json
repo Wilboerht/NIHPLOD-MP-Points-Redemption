@@ -1,3 +1,8 @@
 {
-  "navigationBarTitleText": "安全中心"
+  "navigationBarTitleText": "安全中心",
+  "enablePullDownRefresh": true,
+  "backgroundTextStyle": "dark",
+  "usingComponents": {
+    "error-state": "/components/error-state/error-state"
+  }
 }

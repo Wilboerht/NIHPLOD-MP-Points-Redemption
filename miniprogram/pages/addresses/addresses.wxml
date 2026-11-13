@@ -1,5 +1,5 @@
 <view class="container addresses-page">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{error}}" message="{{error}}" bindretry="retryLoad" />
 
   <view wx:if="{{loading && !loggedIn}}" class="loading-block">加载中…</view>
 
@@ -24,7 +24,7 @@
       <view class="row header-row">
         <view class="identity">
           <text class="recipient">{{item.recipient}}</text>
-          <text class="muted small phone">{{item.phone}}</text>
+          <text class="muted small phone">{{item.phoneMasked}}</text>
         </view>
         <text wx:if="{{item.isDefault}}" class="default-tag">默认</text>
         <view

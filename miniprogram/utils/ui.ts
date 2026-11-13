@@ -16,3 +16,15 @@ export function getNavigationBarHeight(): number {
   const app = getApp<IAppOption>();
   return app?.globalData?.navigationBarHeight || 44;
 }
+
+/** 显式启用朋友圈分享菜单（仅定义 onShareTimeline 时部分版本不会自动出现） */
+export function enableTimelineShare(): void {
+  try {
+    wx.showShareMenu({
+      withShareTicket: true,
+      menus: ["shareAppMessage", "shareTimeline"],
+    });
+  } catch {
+    // 低版本基础库不支持时忽略
+  }
+}

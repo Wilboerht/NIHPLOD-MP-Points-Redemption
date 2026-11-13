@@ -118,3 +118,8 @@
 .proof-limit {
   margin-top: 12rpx;
 }
+
+.proof-item-media {
+  width: 160rpx;
+  height: 160rpx;
+}

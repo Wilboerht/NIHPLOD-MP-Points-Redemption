@@ -1,11 +1,7 @@
 import { api } from "../../utils/api";
 import { ensureSession, getStoredUser, updateStoredUser } from "../../utils/auth";
-import {
-  formatPoints,
-  LEVEL_CARD_BG_IMAGES,
-  maskPhone,
-  resolveImageUrl,
-} from "../../utils/format";
+import { formatPoints, LEVEL_CARD_BG_IMAGES, resolveImageUrl } from "../../utils/format";
+import { getMembership, getPoints } from "../../utils/store";
 import { getNavigationBarHeight, getStatusBarHeight } from "../../utils/ui";
 
 /**
@@ -48,17 +44,21 @@ Page({
     void this.load();
   },
 
+  retryLoad() {
+    void this.load();
+  },
+
   async load() {
     const version = ++this.requestVersion;
-    const loggedIn = await ensureSession();
+    const session = await ensureSession();
     if (version !== this.requestVersion) return;
-    if (!loggedIn) {
+    if (!session.ok) {
       this.setData({
         loggedIn: false,
         loading: false,
         availableText: "--",
         cardStyle: "",
-        error: "",
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
       });
       return;
     }
@@ -68,14 +68,14 @@ Page({
       loading: false,
       error: "",
       nickname: user?.nickname || "微信用户",
-      phoneMasked: user?.phone ? maskPhone(user.phone) : "",
+      phoneMasked: "",
       avatar: user?.avatar ? resolveImageUrl(user.avatar) : "",
     });
 
     const results = await Promise.allSettled([
-      api.points(),
+      getPoints(),
       api.userinfo(),
-      api.membership(),
+      getMembership(),
     ]);
     if (version !== this.requestVersion) return;
     const [pointsResult, infoResult, membershipResult] = results;
@@ -117,6 +117,8 @@ Page({
       this.setData({
         nickname: info.nickname || user?.nickname || "微信用户",
         avatar,
+        // /userinfo 返回的已是脱敏手机号
+        phoneMasked: info.phone || "",
       });
       const patch = {
         ...(info.nickname ? { nickname: info.nickname } : {}),

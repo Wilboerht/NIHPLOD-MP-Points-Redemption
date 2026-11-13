@@ -1,6 +1,8 @@
 import { api, ApiError } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
-import { genRequestId, spentProofDisplayUrl, SPENT_CHANNEL_OPTIONS } from "../../utils/format";
+import { SPENT_PROOF_MAX_IMAGES } from "../../utils/constants";
+import { spentProofDisplayUrl, SPENT_CHANNEL_OPTIONS } from "../../utils/format";
+import { clearRequestId, getOrCreateRequestId } from "../../utils/idempotency";
 import { subscribeSpentReview } from "../../utils/subscribe";
 import type { SpentApplicationInput } from "../../utils/types";
 
@@ -11,12 +13,13 @@ interface ProofItem {
   display: string;
 }
 
-const MAX_IMAGES = 3;
-
 Page({
   data: {
     saving: false,
     uploading: false,
+    sessionReady: false,
+    sessionError: "",
+    pendingBlocked: false,
     error: "",
     errorField: "" as "" | "dealerName" | "orderNo" | "amount",
     channelOptions: SPENT_CHANNEL_OPTIONS.map((o) => o.label),
@@ -29,16 +32,16 @@ Page({
     purchasedAt: "",
     today: "",
     images: [] as ProofItem[],
-    maxImages: MAX_IMAGES,
+    maxImages: SPENT_PROOF_MAX_IMAGES,
   },
 
   /** 登录引导是否已触发（用户跳过登录返回时不再反复跳转） */
   loginPrompted: false,
   checkingSession: false,
-  requestId: "",
+  requestScope: "",
+  leaveTimer: 0 as ReturnType<typeof setTimeout> | 0,
 
   onLoad() {
-    this.requestId = genRequestId();
     const now = new Date();
     const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
     this.setData({
@@ -52,17 +55,59 @@ Page({
     void this.checkSession();
   },
 
+  onUnload() {
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = 0;
+  },
+
+  retrySession() {
+    this.loginPrompted = false;
+    this.setData({ sessionError: "" });
+    void this.checkSession();
+  },
+
+  goLogin() {
+    wx.navigateTo({ url: "/pages/login/login" });
+  },
+
+  goHistory() {
+    wx.redirectTo({ url: "/pages/spent-adjustments/spent-adjustments" });
+  },
+
   async checkSession() {
     if (this.checkingSession) return;
     this.checkingSession = true;
     try {
-      const loggedIn = await ensureSession();
-      if (!loggedIn && !this.loginPrompted) {
-        this.loginPrompted = true;
-        wx.navigateTo({ url: "/pages/login/login" });
+      const session = await ensureSession();
+      if (!session.ok) {
+        this.setData({
+          sessionReady: false,
+          sessionError:
+            session.reason === "need-login"
+              ? "请先登录后提交补录申请"
+              : session.message || "网络异常，请稍后重试",
+        });
+        if (session.reason === "need-login" && !this.loginPrompted) {
+          this.loginPrompted = true;
+          wx.navigateTo({ url: "/pages/login/login" });
+        }
+        return;
       }
+      this.setData({ sessionReady: true, sessionError: "" });
+      await this.checkPending();
     } finally {
       this.checkingSession = false;
+    }
+  },
+
+  async checkPending() {
+    try {
+      const data = await api.spentAdjustments();
+      // 旧服务端可能没有 canSubmit：仅在服务端明确表示不可提交时阻断
+      const blocked = typeof data.canSubmit === "boolean" ? !data.canSubmit : false;
+      this.setData({ pendingBlocked: blocked });
+    } catch {
+      // 元信息失败不阻塞表单，最终由服务端 PENDING_LIMIT 兜底
     }
   },
 
@@ -108,7 +153,7 @@ Page({
 
   chooseImages() {
     if (this.data.uploading) return;
-    const remaining = MAX_IMAGES - this.data.images.length;
+    const remaining = this.data.maxImages - this.data.images.length;
     if (remaining <= 0) return;
     wx.chooseMedia({
       count: remaining,
@@ -117,6 +162,10 @@ Page({
       success: (res) => {
         const paths = res.tempFiles.map((f) => f.tempFilePath);
         void this.uploadAll(paths);
+      },
+      fail: (err) => {
+        if (err.errMsg && err.errMsg.includes("cancel")) return;
+        wx.showToast({ title: "无法选择图片，请检查相册/相机权限", icon: "none" });
       },
     });
   },
@@ -157,9 +206,30 @@ Page({
   },
 
   async submit() {
-    const { channelIndex, isDealer, dealerName, orderNo, amount, note, purchasedAt, images, saving, uploading } =
-      this.data;
+    const {
+      channelIndex,
+      isDealer,
+      dealerName,
+      orderNo,
+      amount,
+      note,
+      purchasedAt,
+      images,
+      saving,
+      uploading,
+      sessionReady,
+      pendingBlocked,
+    } = this.data;
     if (saving || uploading) return;
+    if (!sessionReady) {
+      wx.showToast({ title: "请先登录后提交", icon: "none" });
+      this.retrySession();
+      return;
+    }
+    if (pendingBlocked) {
+      wx.showToast({ title: "已有 2 条待审核申请，暂不可提交", icon: "none" });
+      return;
+    }
 
     if (isDealer && !dealerName.trim()) {
       this.showFieldError("dealerName", "请填写经销商名称");
@@ -178,10 +248,14 @@ Page({
       return;
     }
 
-    const requestId = this.requestId || (this.requestId = genRequestId());
+    const channel = SPENT_CHANNEL_OPTIONS[channelIndex].value;
+    // 幂等 key 按提交内容指纹生成：同内容网络重试复用，修改订单信息后自动换新 key
+    const scope = `spent:${channel}:${orderNo.trim()}:${purchasedAt}:${amount.trim()}`;
+    const requestId = getOrCreateRequestId(scope);
+    this.requestScope = scope;
     const payload: SpentApplicationInput = {
       requestId,
-      channel: SPENT_CHANNEL_OPTIONS[channelIndex].value as SpentApplicationInput["channel"],
+      channel: channel as SpentApplicationInput["channel"],
       orderNo: orderNo.trim(),
     };
     if (isDealer) payload.dealerName = dealerName.trim();
@@ -196,14 +270,25 @@ Page({
       // 订阅审核结果通知（用户点击内触发，尽力而为）
       await subscribeSpentReview();
       await api.createSpentAdjustment(payload);
+      if (this.requestScope) clearRequestId(this.requestScope);
+      this.requestScope = "";
       wx.showToast({ title: "已提交，等待审核", icon: "success" });
       // 成功期间保持 saving=true，直到页面返回
-      setTimeout(() => wx.navigateBack({ delta: 1 }), 800);
+      if (this.leaveTimer) clearTimeout(this.leaveTimer);
+      this.leaveTimer = setTimeout(() => {
+        this.leaveTimer = 0;
+        wx.navigateBack({ delta: 1 });
+      }, 800);
     } catch (e) {
       this.setData({ saving: false });
       const err = e as ApiError;
       if (err.status === 401) {
+        this.setData({ sessionReady: false, sessionError: "登录已过期，请重新登录" });
         wx.navigateTo({ url: "/pages/login/login" });
+        return;
+      }
+      if (err.code === "PENDING_LIMIT") {
+        this.setData({ pendingBlocked: true, error: err.message || "待审核申请已达上限" });
         return;
       }
       this.setData({ error: err.message || "提交失败，请稍后重试" });

@@ -3,7 +3,7 @@ page {
   --color-card: #ffffff;
   --color-text: #2b2b2b;
   --color-muted: #6c6c6c;
-  --color-primary: #7f623f;
+  --color-primary: #8a6d4b;
   --color-primary-muted: #806747;
   --color-danger: #b24743;
   --color-success: #3f8f5f;
@@ -80,19 +80,31 @@ page {
 }
 
 .status-APPROVED,
-.status-FULFILLED {
+.status-FULFILLED,
+.status-COMPLETED,
+.status-RETURNED,
+.status-REFUNDED {
   color: var(--color-success);
   background: rgba(63, 143, 95, 0.1);
 }
 
-.status-REJECTED {
+.status-REJECTED,
+.status-AFTER_SALES_REJECTED {
   color: var(--color-danger);
   background: rgba(194, 84, 80, 0.08);
 }
 
-.status-CANCELLED {
+.status-CANCELLED,
+.status-AFTER_SALES_CLOSED {
   color: var(--color-muted);
   background: rgba(43, 43, 43, 0.06);
+}
+
+.status-AFTER_SALES_REQUESTED,
+.status-AFTER_SALES_APPROVED,
+.status-RETURNING {
+  color: var(--color-primary);
+  background: rgba(138, 109, 75, 0.1);
 }
 
 /* 列表分页提示（兑换记录 / 积分明细共用） */

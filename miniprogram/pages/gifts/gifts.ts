@@ -1,15 +1,16 @@
-import { api } from "../../utils/api";
 import { ensureSession } from "../../utils/auth";
+import { setLastGifts } from "../../utils/cache";
 import {
   formatPoints,
   LEVEL_CARD_BG_IMAGES,
-  LEVEL_NAME_LABELS,
   mapGiftRow,
   resolveImageUrl,
 } from "../../utils/format";
 import type { GiftRow } from "../../utils/format";
-import { setLastGifts } from "../../utils/cache";
-import { getNavigationBarHeight, getStatusBarHeight } from "../../utils/ui";
+import { asArray } from "../../utils/guards";
+import { getGifts, getMembership, getPointsRules } from "../../utils/store";
+import type { GiftItem } from "../../utils/types";
+import { enableTimelineShare, getNavigationBarHeight, getStatusBarHeight } from "../../utils/ui";
 
 Page({
   data: {
@@ -25,6 +26,8 @@ Page({
     levelName: "",
     /** 头部积分卡背景样式（会员等级卡面 + 白色薄纱层） */
     cardStyle: "",
+    /** 升级引导文案（服务端门槛/等级名） */
+    upgradeText: "升级会员，解锁积分兑礼",
     gifts: [] as GiftRow[],
     error: "",
   },
@@ -32,6 +35,7 @@ Page({
   requestVersion: 0,
 
   onLoad() {
+    enableTimelineShare();
     this.setData({
       statusBarHeight: getStatusBarHeight(),
       navigationBarHeight: getNavigationBarHeight(),
@@ -45,37 +49,60 @@ Page({
   /** 下拉刷新 */
   async onPullDownRefresh() {
     try {
-      await this.load();
+      await this.load(true);
     } finally {
       wx.stopPullDownRefresh();
     }
   },
 
-  async load() {
+  retryLoad() {
+    void this.load();
+  },
+
+  async load(force = false) {
     const version = ++this.requestVersion;
-    const loggedIn = await ensureSession();
+    const session = await ensureSession();
     if (version !== this.requestVersion) return;
-    if (!loggedIn) {
-      this.setData({ loading: false, loggedIn: false, gifts: [], error: "" });
+    if (!session.ok) {
+      this.setData({
+        loading: false,
+        loggedIn: false,
+        gifts: [],
+        error: session.reason === "error" ? session.message || "网络异常，请稍后重试" : "",
+      });
       return;
     }
     this.setData({ loading: true, error: "" });
     try {
-      const data = await api.gifts();
+      const [data, membership, rules] = await Promise.all([
+        getGifts(force),
+        getMembership(force).catch(() => null),
+        getPointsRules(force).catch(() => null),
+      ]);
       if (version !== this.requestVersion) return;
-      setLastGifts(data.gifts);
+      const giftList = asArray<GiftItem>(data.gifts);
+      setLastGifts(giftList);
       const canRedeem = data.redeemRate !== null;
-      const cardBg = resolveImageUrl(LEVEL_CARD_BG_IMAGES[data.membershipLevel] ?? "");
+      const displayLevel = membership?.membershipLevel ?? data.membershipLevel;
+      const cardBg = resolveImageUrl(LEVEL_CARD_BG_IMAGES[displayLevel] ?? "");
+      const unlockLevel = rules?.levels.find((level) => level.redeemRate !== null)?.name;
       this.setData({
         loading: false,
         loggedIn: true,
         availableText: formatPoints(data.available),
         canRedeem,
-        levelName: LEVEL_NAME_LABELS[data.membershipLevel] ?? "",
+        levelName: membership?.currentLevel.name ?? "",
+        upgradeText: membership?.nextLevel
+          ? `累计消费满 ¥${formatPoints(membership.nextLevel.minSpent)} 升级 ${membership.nextLevel.name}`
+          : "升级会员，解锁积分兑礼",
         cardStyle: cardBg
           ? `background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.14) 100%), url("${cardBg}");`
           : "",
-        gifts: data.gifts.map(mapGiftRow),
+        gifts: giftList.map((gift) =>
+          mapGiftRow(gift, {
+            unlockText: unlockLevel ? `${unlockLevel}解锁` : "升级解锁",
+          })
+        ),
       });
     } catch (e) {
       if (version !== this.requestVersion) return;

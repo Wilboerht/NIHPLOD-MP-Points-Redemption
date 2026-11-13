@@ -17,14 +17,16 @@ import type {
   LoginHistoryItem,
   MembershipView,
   PointsOverview,
+  PointsRules,
   ProfileUpdateInput,
   RedeemResult,
+  RedemptionDetail,
   RedemptionsData,
   SecurityAuthorizationItem,
   SecurityDeviceItem,
   SecurityIdentityItem,
   SkinTestUsage,
-  SpentApplication,
+  SpentAdjustmentsData,
   SpentApplicationInput,
   TrackingData,
   UserInfoClaims,
@@ -33,11 +35,14 @@ import type {
 export class ApiError extends Error {
   status: number;
   code: string;
+  /** 错误信封中的 data（如 PRICE_CHANGED 的 points、限购信息） */
+  data?: unknown;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, data?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -52,6 +57,7 @@ function extractError(statusCode: number, body: unknown): ApiError {
     success?: boolean;
     error?: { code?: string; message?: string } | string;
     error_description?: string;
+    data?: unknown;
   };
 
   let code = "UNKNOWN";
@@ -68,7 +74,7 @@ function extractError(statusCode: number, body: unknown): ApiError {
     message = record.error_description;
   }
 
-  return new ApiError(statusCode, code, message);
+  return new ApiError(statusCode, code, message, record.data);
 }
 
 let redirectingToLogin = false;
@@ -96,7 +102,7 @@ function forceLogout(message: string): void {
 
 /** 响应信封统一解析：业务端点 { success, data } 取 data；OAuth 扁平响应直接返回 */
 function resolveEnvelope<T>(res: RawResponse): T {
-  const body = res.data as {
+  const body = (res.data ?? {}) as {
     success?: boolean;
     data?: T;
     error?: unknown;
@@ -115,30 +121,37 @@ function resolveEnvelope<T>(res: RawResponse): T {
 }
 
 export async function authRequest<T>(options: AuthRequestOptions): Promise<T> {
-  const call = async () => {
+  const callWithToken = async (token: string) => {
     try {
       return await rawRequest({
         ...options,
-        headers: { Authorization: `Bearer ${getAccessToken()}` },
+        headers: { Authorization: `Bearer ${token}` },
       });
     } catch {
       throw new ApiError(0, "NETWORK", "网络异常，请稍后重试");
     }
   };
 
-  let res = await call();
+  const sentToken = getAccessToken();
+  let res = await callWithToken(sentToken);
 
   if (res.statusCode === 401) {
-    const refresh = await refreshAccessTokenOnce();
-    if (refresh === "transient") {
-      // 网络/服务端临时异常：保留会话，避免把用户强制登出
-      throw new ApiError(0, "NETWORK", "网络异常，请稍后重试");
+    const latestToken = getAccessToken();
+    if (latestToken && latestToken !== sentToken) {
+      // 其它请求已完成刷新：直接用新 token 重放，避免二次 refresh
+      res = await callWithToken(latestToken);
+    } else {
+      const refresh = await refreshAccessTokenOnce();
+      if (refresh === "transient") {
+        // 网络/服务端临时异常：保留会话，避免把用户强制登出
+        throw new ApiError(0, "NETWORK", "网络异常，请稍后重试");
+      }
+      if (refresh === "invalid") {
+        clearSession();
+        throw new ApiError(401, "UNAUTHORIZED", "登录已过期，请重新登录");
+      }
+      res = await callWithToken(getAccessToken());
     }
-    if (refresh === "invalid") {
-      clearSession();
-      throw new ApiError(401, "UNAUTHORIZED", "登录已过期，请重新登录");
-    }
-    res = await call();
     if (res.statusCode === 401) {
       clearSession();
       throw new ApiError(401, "UNAUTHORIZED", "登录已过期，请重新登录");
@@ -153,13 +166,14 @@ export async function authRequest<T>(options: AuthRequestOptions): Promise<T> {
  * 与 authRequest 同语义——401 时静默刷新并重放一次
  */
 function uploadRequest<T>(url: string, filePath: string): Promise<T> {
-  const doUpload = () =>
+  const doUpload = (token: string) =>
     new Promise<RawResponse>((resolve, reject) => {
       wx.uploadFile({
         url: `${BASE_URL}${url}`,
         filePath,
         name: "file",
-        header: { Authorization: `Bearer ${getAccessToken()}` },
+        timeout: 60_000,
+        header: { Authorization: `Bearer ${token}` },
         success: (res) => {
           let data: unknown = res.data;
           try {
@@ -174,17 +188,23 @@ function uploadRequest<T>(url: string, filePath: string): Promise<T> {
     });
 
   return (async () => {
-    let res = await doUpload();
+    const sentToken = getAccessToken();
+    let res = await doUpload(sentToken);
     if (res.statusCode === 401) {
-      const refresh = await refreshAccessTokenOnce();
-      if (refresh === "transient") {
-        throw new ApiError(0, "NETWORK", "网络异常，请稍后重试");
+      const latestToken = getAccessToken();
+      if (latestToken && latestToken !== sentToken) {
+        res = await doUpload(latestToken);
+      } else {
+        const refresh = await refreshAccessTokenOnce();
+        if (refresh === "transient") {
+          throw new ApiError(0, "NETWORK", "网络异常，请稍后重试");
+        }
+        if (refresh === "invalid") {
+          clearSession();
+          throw new ApiError(401, "UNAUTHORIZED", "登录已过期，请重新登录");
+        }
+        res = await doUpload(getAccessToken());
       }
-      if (refresh === "invalid") {
-        clearSession();
-        throw new ApiError(401, "UNAUTHORIZED", "登录已过期，请重新登录");
-      }
-      res = await doUpload();
       if (res.statusCode === 401) {
         clearSession();
         throw new ApiError(401, "UNAUTHORIZED", "登录已过期，请重新登录");
@@ -205,18 +225,28 @@ export const api = {
   /** 可兑换礼品（按当前等级折算积分） */
   gifts: () => authRequest<GiftsData>({ url: "/api/oauth/points/gifts" }),
 
-  /** 兑换礼品（requestId 幂等） */
-  redeem: (body: { productId: string; addressId: string; requestId: string }) =>
-    authRequest<RedeemResult>({ url: "/api/oauth/points/redeem", method: "POST", data: body }),
+  /** 兑换礼品（requestId 幂等；expectedPoints 用于检测等级/价格变化） */
+  redeem: (body: {
+    productId: string;
+    addressId: string;
+    requestId: string;
+    expectedPoints?: number;
+  }) => authRequest<RedeemResult>({ url: "/api/oauth/points/redeem", method: "POST", data: body }),
 
   /** 兑换记录（offset 分页，每页 10 条） */
   redemptions: (offset: number) =>
     authRequest<RedemptionsData>({ url: `/api/oauth/points/redemptions?offset=${offset}` }),
 
+  /** 兑换详情（状态/售后/事件） */
+  redemptionDetail: (redemptionId: string) =>
+    authRequest<RedemptionDetail>({
+      url: `/api/oauth/points/redemptions/${encodeURIComponent(redemptionId)}`,
+    }),
+
   /** 兑换物流轨迹 */
   tracking: (redemptionId: string) =>
     authRequest<TrackingData>({
-      url: `/api/oauth/points/redemptions/${redemptionId}/tracking`,
+      url: `/api/oauth/points/redemptions/${encodeURIComponent(redemptionId)}/tracking`,
     }),
 
   /** 收货地址簿 */
@@ -231,7 +261,7 @@ export const api = {
 
   updateAddress: (id: string, data: AddressInput) =>
     authRequest<{ address: AddressItem }>({
-      url: `/api/oauth/addresses/${id}`,
+      url: `/api/oauth/addresses/${encodeURIComponent(id)}`,
       // wx.request 不支持 PATCH；后端提供 PUT 兼容别名
       method: "PUT",
       data: { ...data },
@@ -239,7 +269,7 @@ export const api = {
 
   deleteAddress: (id: string) =>
     authRequest<Record<string, never>>({
-      url: `/api/oauth/addresses/${id}`,
+      url: `/api/oauth/addresses/${encodeURIComponent(id)}`,
       method: "DELETE",
     }),
 
@@ -265,13 +295,16 @@ export const api = {
   /** 会员等级/权益/升级进度 */
   membership: () => authRequest<MembershipView>({ url: "/api/oauth/membership" }),
 
+  /** 积分规则（获取比例/有效期/等级门槛/兑礼率） */
+  pointsRules: () => authRequest<PointsRules>({ url: "/api/oauth/points/rules" }),
+
   /** AI 测肤用量（会员权益之一；子站不可用时 usage 为 null） */
   skinTestUsage: () =>
     authRequest<{ usage: SkinTestUsage | null }>({ url: "/api/oauth/skin-test-usage" }),
 
-  /** 消费补录申请列表 */
+  /** 消费补录申请列表 + 待审元信息 */
   spentAdjustments: () =>
-    authRequest<{ applications: SpentApplication[] }>({ url: "/api/oauth/spent-adjustments" }),
+    authRequest<SpentAdjustmentsData>({ url: "/api/oauth/spent-adjustments" }),
 
   /** 提交消费补录申请 */
   createSpentAdjustment: (data: SpentApplicationInput) =>
@@ -319,7 +352,7 @@ export const api = {
   /** 安全中心：强制下线设备 */
   revokeSecurityDevice: (id: string) =>
     authRequest<{ message: string }>({
-      url: `/api/oauth/security/devices/${id}`,
+      url: `/api/oauth/security/devices/${encodeURIComponent(id)}`,
       method: "DELETE",
     }),
 
@@ -345,7 +378,7 @@ export const api = {
   /** 安全中心：解绑第三方身份 */
   unbindSecurityIdentity: (id: string) =>
     authRequest<{ message: string }>({
-      url: `/api/oauth/security/identities/${id}`,
+      url: `/api/oauth/security/identities/${encodeURIComponent(id)}`,
       method: "DELETE",
     }),
 

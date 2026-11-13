@@ -1,26 +1,32 @@
 <view wx:if="{{loading && !gift}}" class="loading-block">加载中…</view>
 
-<view wx:elif="{{needLogin && !loading}}" class="card login-card">
-  <view class="login-title">登录后继续兑换</view>
-  <view class="muted small login-desc">登录即可选择收货地址并提交兑换</view>
-  <button class="btn-primary login-btn" aria-role="button" bindtap="goLogin">去登录</button>
+<view wx:elif="{{needLogin && !loading}}" class="container">
+  <view class="card login-card">
+    <view class="login-title">登录后继续兑换</view>
+    <view class="muted small login-desc">登录即可选择收货地址并提交兑换</view>
+    <button class="btn-primary login-btn" aria-role="button" bindtap="goLogin">去登录</button>
+  </view>
 </view>
 
 <view class="container redeem-page" wx:elif="{{gift}}">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{error}}" message="{{error}}" bindretry="retryLoad" />
 
   <view class="card row gift-summary">
     <app-image custom-class="gift-thumb" src="{{gift.image}}" mode="aspectFill" alt="{{gift.name}}" />
     <view class="gift-meta">
       <view class="gift-name">{{gift.name}}</view>
       <view class="cost">{{gift.costText}}</view>
+      <view class="muted small">可用积分 {{availableText}}</view>
     </view>
   </view>
 
   <view class="card">
     <view class="row">
       <view class="card-title">收货地址</view>
-      <view class="muted small tap-hot" aria-role="button" bindtap="addAddress">+ 新增地址</view>
+      <view class="address-actions">
+        <view class="muted small tap-hot" aria-role="button" bindtap="manageAddress">管理地址</view>
+        <view class="muted small tap-hot" aria-role="button" bindtap="addAddress">+ 新增地址</view>
+      </view>
     </view>
 
     <view wx:if="{{addresses.length === 0}}" class="empty-address">
@@ -34,13 +40,13 @@
       class="address-row {{item.id === addressId ? 'address-row-active' : ''}}"
       data-id="{{item.id}}"
       aria-role="button"
-      aria-label="{{item.recipient}}，{{item.phone}}，{{item.region}}{{item.detail}}{{item.id === addressId ? '，已选择' : '，未选择'}}"
+      aria-label="{{item.recipient}}，{{item.phoneMasked}}，{{item.region}}{{item.detail}}{{item.id === addressId ? '，已选择' : '，未选择'}}"
       bindtap="pickAddress"
     >
       <view class="address-main">
         <view class="row address-head">
           <text class="recipient">{{item.recipient}}</text>
-          <text class="muted small phone">{{item.phone}}</text>
+          <text class="muted small phone">{{item.phoneMasked}}</text>
           <text wx:if="{{item.isDefault}}" class="default-tag">默认</text>
         </view>
         <view class="muted small address-text">{{item.region}} {{item.detail}}</view>
@@ -51,14 +57,39 @@
 
   <view class="bottom-bar">
     <button
+      wx:if="{{bottomAction === 'submit'}}"
       class="btn-primary submit-btn"
       loading="{{submitting}}"
-      disabled="{{submitting || !canRedeem || addresses.length === 0}}"
+      disabled="{{submitting || addresses.length === 0}}"
       aria-role="button" bindtap="submit"
     >
       {{buttonText}}
     </button>
+    <button
+      wx:elif="{{bottomAction === 'vip'}}"
+      class="btn-primary submit-btn"
+      aria-role="button" bindtap="goVip"
+    >
+      查看会员权益
+    </button>
+    <button
+      wx:elif="{{bottomAction === 'earn'}}"
+      class="btn-primary submit-btn"
+      aria-role="button" bindtap="goEarnPoints"
+    >
+      去赚积分
+    </button>
+    <button wx:else class="btn-primary submit-btn" disabled aria-role="button">
+      已兑完
+    </button>
   </view>
 </view>
 
-<view wx:elif="{{error && !loading}}" class="empty">{{error}}</view>
+<view wx:elif="{{notFound && !loading}}" class="container empty-page">
+  <view class="empty">礼品不存在或已下架</view>
+  <button class="ghost-btn" aria-role="button" bindtap="goGifts">返回礼品列表</button>
+</view>
+
+<view wx:elif="{{error && !loading}}" class="container">
+  <error-state message="{{error}}" bindretry="retryLoad" />
+</view>

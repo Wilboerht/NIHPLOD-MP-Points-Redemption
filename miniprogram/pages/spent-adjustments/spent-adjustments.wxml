@@ -1,5 +1,5 @@
 <view class="container adjust-page">
-  <view wx:if="{{error}}" class="card error-card">{{error}}</view>
+  <error-state wx:if="{{error}}" message="{{error}}" bindretry="retryLoad" />
 
   <view wx:if="{{loading && !loggedIn}}" class="loading-block">加载中…</view>
 
@@ -34,6 +34,8 @@
       <view class="muted small order-row">订单号：{{item.orderNo}}</view>
       <view class="muted small meta-row">提交于 {{item.dateText}}{{item.purchasedAtText ? ' · 消费于 ' + item.purchasedAtText : ''}}{{item.amountText ? ' · 申报 ' + item.amountText : ''}}</view>
       <view wx:if="{{item.reviewText}}" class="review-text small review-text-{{item.status}}">{{item.reviewText}}</view>
+      <view wx:if="{{item.imageCount > 0}}" class="muted small meta-row">凭证 {{item.imageCount}} 张</view>
+      <view wx:if="{{item.undoText}}" class="muted small meta-row">{{item.undoText}}</view>
     </view>
 
     <view class="bottom-bar bottom-bar-fade">

@@ -11,6 +11,6 @@
     "resolveJsonModule": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["miniprogram/**/*.ts", "typings/**/*.d.ts"],
+  "include": ["miniprogram/**/*.ts", "typings/**/*.d.ts", "tests/**/*.ts"],
   "exclude": ["node_modules"]
 }

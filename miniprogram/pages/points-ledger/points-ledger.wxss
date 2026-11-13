@@ -15,3 +15,7 @@
   word-break: break-all;
   text-decoration: underline;
 }
+
+.ledger-expiry {
+  margin-top: 4rpx;
+}

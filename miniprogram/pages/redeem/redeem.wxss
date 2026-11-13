@@ -60,6 +60,12 @@
   min-width: 0;
 }
 
+.address-actions {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+}
+
 .address-head {
   align-items: baseline;
   justify-content: flex-start;
@@ -118,4 +124,9 @@
 .add-address-btn {
   margin-top: 20rpx;
   width: 360rpx;
+}
+
+.empty-page {
+  padding-top: 120rpx;
+  text-align: center;
 }

@@ -8,7 +8,7 @@
 import { rawRequest } from "./request";
 import { MP_CLIENT_ID, STORAGE_KEYS } from "./env";
 import { clearTransientCache } from "./cache";
-import type { MpUser } from "./types";
+import type { MpLoginUser, MpUser } from "./types";
 
 interface LoginResponseData {
   needBinding: boolean;
@@ -16,8 +16,13 @@ interface LoginResponseData {
   accessToken?: string;
   refreshToken?: string;
   expiresIn?: number;
-  user?: MpUser;
+  user?: MpLoginUser;
 }
+
+/** 页面会话检查结果：明确区分“需要登录”和“网络/登录失败” */
+export type SessionResult =
+  | { ok: true }
+  | { ok: false; reason: "need-login" | "error"; message?: string };
 
 type ApiEnvelope<T> = {
   success?: boolean;
@@ -69,7 +74,13 @@ export function getStoredUser(): MpUser | null {
 export function updateStoredUser(patch: Partial<MpUser>): void {
   const current = getStoredUser();
   if (!current) return;
-  wx.setStorageSync(STORAGE_KEYS.user, { ...current, ...patch });
+  const merged = { ...current, ...patch };
+  // 仅持久化最小资料，兼容清理旧版本可能残留的完整手机号
+  wx.setStorageSync(STORAGE_KEYS.user, {
+    id: merged.id,
+    nickname: merged.nickname,
+    avatar: merged.avatar,
+  });
 }
 
 export function hasSession(): boolean {
@@ -77,9 +88,10 @@ export function hasSession(): boolean {
 }
 
 let sessionEpoch = 0;
+let cachedNeedLogin = false;
 
 function saveSession(
-  data: { accessToken: string; refreshToken: string; user?: MpUser },
+  data: { accessToken: string; refreshToken: string; user?: MpLoginUser },
   expectedEpoch: number
 ): boolean {
   if (expectedEpoch !== sessionEpoch) return false;
@@ -92,14 +104,27 @@ function saveSession(
   }
   wx.setStorageSync(STORAGE_KEYS.accessToken, data.accessToken);
   wx.setStorageSync(STORAGE_KEYS.refreshToken, data.refreshToken);
-  if (data.user) wx.setStorageSync(STORAGE_KEYS.user, data.user);
+  if (data.user) {
+    // 数据最小化：完整手机号只用于登录响应，不写入本地存储
+    const storedUser: MpUser = {
+      id: data.user.id,
+      nickname: data.user.nickname,
+      avatar: data.user.avatar,
+    };
+    wx.setStorageSync(STORAGE_KEYS.user, storedUser);
+  }
   pendingBindToken = "";
+  pendingBindTokenAt = 0;
+  cachedNeedLogin = false;
   wx.removeStorageSync(STORAGE_KEYS.loggedOut);
   return true;
 }
 
 export function clearSession(): void {
   sessionEpoch += 1;
+  cachedNeedLogin = false;
+  pendingBindToken = "";
+  pendingBindTokenAt = 0;
   wx.removeStorageSync(STORAGE_KEYS.accessToken);
   wx.removeStorageSync(STORAGE_KEYS.refreshToken);
   wx.removeStorageSync(STORAGE_KEYS.user);
@@ -255,7 +280,9 @@ export function refreshAccessTokenOnce(): Promise<RefreshOutcome> {
  */
 export async function bind(
   bindToken: string,
-  payload: { phoneCode: string } | { phone: string; code: string }
+  payload:
+    | { phoneCode: string }
+    | { phone: string; code: string; allowAutoPassword?: boolean }
 ): Promise<BindOutcome> {
   try {
     const res = await rawRequest({
@@ -290,7 +317,7 @@ export async function bindAndLogin(
   bindToken: string,
   payload: { phone: string; code: string }
 ): Promise<BindOutcome> {
-  const bound = await bind(bindToken, payload);
+  const bound = await bind(bindToken, { ...payload, allowAutoPassword: true });
   if (bound.kind !== "ok") return bound;
 
   // 绑定已完成：登录失败（网络抖动等）重试一次，仍失败则交由调用方重试登录
@@ -306,7 +333,7 @@ export async function bindAndLogin(
 export async function sendBindSmsCode(
   phone: string,
   bindToken: string
-): Promise<{ ok: boolean; message?: string }> {
+): Promise<{ ok: boolean; message?: string; code?: string }> {
   try {
     const res = await rawRequest({
       url: "/api/auth/send-code",
@@ -315,7 +342,11 @@ export async function sendBindSmsCode(
     });
     const body = res.data as ApiEnvelope<{ expiresIn?: number }>;
     if (res.statusCode === 200 && body.success) return { ok: true };
-    return { ok: false, message: body.error?.message ?? "验证码发送失败" };
+    return {
+      ok: false,
+      message: body.error?.message ?? "验证码发送失败",
+      code: body.error?.code,
+    };
   } catch {
     return { ok: false, message: "网络异常，请稍后重试" };
   }
@@ -348,47 +379,77 @@ export function logout(): void {
 
 /** 未绑定状态暂存（登录页消费） */
 let pendingBindToken = "";
+let pendingBindTokenAt = 0;
+
+/** bindToken 服务端 TTL 为 1 小时；预留 10 分钟主动刷新窗口 */
+const BIND_TOKEN_FRESH_MS = 50 * 60 * 1000;
 
 export function getPendingBindToken(): string {
   return pendingBindToken;
 }
 
+export function hasFreshPendingBindToken(): boolean {
+  return Boolean(
+    pendingBindToken && pendingBindTokenAt && Date.now() - pendingBindTokenAt < BIND_TOKEN_FRESH_MS
+  );
+}
+
 export function setPendingBindToken(token: string): void {
   pendingBindToken = token;
+  pendingBindTokenAt = token ? Date.now() : 0;
+}
+
+export function clearPendingBindToken(): void {
+  pendingBindToken = "";
+  pendingBindTokenAt = 0;
 }
 
 /** 应用启动：恢复会话（refresh）或静默登录；need-binding 时暂存 bindToken */
-let bootstrapPromise: Promise<void> | null = null;
+let bootstrapPromise: Promise<SessionResult> | null = null;
 
-async function doBootstrap(): Promise<void> {
+async function doBootstrap(): Promise<SessionResult> {
   // 用户主动退出后不静默登录：由「去登录」按钮显式触发
-  if (isLoggedOut()) return;
+  if (isLoggedOut()) return { ok: false, reason: "need-login" };
   if (hasSession()) {
     const refresh = await refreshAccessTokenOnce();
-    if (refresh === "ok" || refresh === "transient") return;
+    if (refresh === "ok" || refresh === "transient") return { ok: true };
   }
   const outcome = await login();
+  if (outcome.kind === "ok") return { ok: true };
   if (outcome.kind === "need-binding") {
-    pendingBindToken = outcome.bindToken;
+    setPendingBindToken(outcome.bindToken);
+    return { ok: false, reason: "need-login" };
   }
+  return { ok: false, reason: "error", message: outcome.message };
 }
 
-/** 启动期静默登录（单飞：app.onLaunch 与页面调用共享同一次执行） */
-export function bootstrap(): Promise<void> {
+/**
+ * 启动期静默登录（单飞：app.onLaunch 与页面调用共享同一次执行）。
+ * 缓存 need-login，避免未绑定用户每个页面 onShow 都重复 wx.login；
+ * 网络失败不缓存，页面重试可重新尝试。
+ */
+export function bootstrap(): Promise<SessionResult> {
+  if (hasSession()) return Promise.resolve({ ok: true });
+  if (cachedNeedLogin) return Promise.resolve({ ok: false, reason: "need-login" });
   if (!bootstrapPromise) {
-    bootstrapPromise = doBootstrap().finally(() => {
-      bootstrapPromise = null;
-    });
+    bootstrapPromise = doBootstrap()
+      .then((result) => {
+        if (result.ok) cachedNeedLogin = false;
+        else if (result.reason === "need-login") cachedNeedLogin = true;
+        return result;
+      })
+      .finally(() => {
+        bootstrapPromise = null;
+      });
   }
   return bootstrapPromise;
 }
 
 /**
  * 页面会话就绪检查：未登录时等待启动期静默登录完成（解决冷启动竞态）。
- * 返回 true 表示已建立会话；false 时页面应展示登录引导。
+ * 返回明确状态，页面据此区分登录引导与网络错误。
  */
-export async function ensureSession(): Promise<boolean> {
-  if (hasSession()) return true;
-  await bootstrap();
-  return hasSession();
+export async function ensureSession(): Promise<SessionResult> {
+  if (hasSession()) return { ok: true };
+  return bootstrap();
 }

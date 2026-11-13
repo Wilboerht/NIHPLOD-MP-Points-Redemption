@@ -8,7 +8,13 @@
 
   <view wx:elif="{{notFound && !loading}}" class="empty">地址不存在或已被删除</view>
 
-  <block wx:if="{{!loading && loggedIn && !notFound}}">
+  <error-state
+    wx:elif="{{loadError && !loading}}"
+    message="{{error}}"
+    bindretry="retryLoad"
+  />
+
+  <block wx:if="{{!loading && loaded && loggedIn && !notFound && !loadError}}">
     <view class="card form-card">
       <view class="form-row {{errorField === 'recipient' ? 'form-row-error' : ''}}">
         <text class="label"><text class="required">*</text>收货人</text>
