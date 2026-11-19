@@ -21,6 +21,11 @@
       </button>
     </view>
 
+    <view class="agree-row">
+      <checkbox checked="{{agreed}}" color="#8a6d4b" bindtap="onAgreeToggle" />
+      <text class="agree-text" bindtap="onAgreeToggle">我已阅读并同意以下条款</text>
+    </view>
+
     <view class="login-legal muted small">
       登录即表示同意
       <text class="legal-link" aria-role="button" bindtap="goTerms">《服务条款》</text>

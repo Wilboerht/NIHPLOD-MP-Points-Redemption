@@ -65,6 +65,21 @@ export function getRefreshToken(): string {
   return (wx.getStorageSync(STORAGE_KEYS.refreshToken) as string | undefined) ?? "";
 }
 
+export async function recordPrivacyConsent(): Promise<void> {
+  const accessToken = getAccessToken();
+  if (!accessToken) return;
+  try {
+    await rawRequest({
+      url: "/api/oauth/consent",
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      data: { privacy: true, terms: true, marketing: false },
+    });
+  } catch {
+    // 同意记录失败不阻断登录；下次登录会再次尝试
+  }
+}
+
 export function getStoredUser(): MpUser | null {
   const user = wx.getStorageSync(STORAGE_KEYS.user) as MpUser | undefined;
   return user && user.id ? user : null;

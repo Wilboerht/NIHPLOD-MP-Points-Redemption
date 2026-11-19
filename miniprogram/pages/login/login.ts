@@ -7,6 +7,7 @@ import {
   isLoggedOut,
   isStaleBindTokenError,
   login,
+  recordPrivacyConsent,
   sendBindSmsCode,
   setPendingBindToken,
 } from "../../utils/auth";
@@ -21,6 +22,7 @@ Page({
     codeSending: false,
     busy: false,
     error: "",
+    agreed: false,
   },
 
   timer: 0 as ReturnType<typeof setInterval> | 0,
@@ -81,6 +83,7 @@ Page({
 
   done() {
     if (this.leaving) return;
+    if (this.data.agreed) void recordPrivacyConsent();
     this.leaving = true;
     wx.showToast({ title: "登录成功", icon: "success" });
     if (this.leaveTimer) clearTimeout(this.leaveTimer);
@@ -99,8 +102,16 @@ Page({
     wx.switchTab({ url: "/pages/home/home" });
   },
 
+  onAgreeToggle() {
+    this.setData({ agreed: !this.data.agreed, error: "" });
+  },
+
   async onGetPhoneNumber(e: WechatMiniprogram.CustomEvent<{ code?: string }>) {
     if (this.data.busy) return;
+    if (!this.data.agreed) {
+      this.setData({ error: "请先勾选同意《服务条款》和《隐私政策》" });
+      return;
+    }
     const code = e.detail.code;
     if (!code) {
       this.setData({
@@ -210,6 +221,10 @@ Page({
 
   async submitSms() {
     if (this.data.busy) return;
+    if (!this.data.agreed) {
+      this.setData({ error: "请先勾选同意《服务条款》和《隐私政策》" });
+      return;
+    }
     const phone = this.data.phone.trim();
     const code = this.data.code.trim();
     if (!this.data.bindToken) {

@@ -13,12 +13,23 @@ Page({
   data: {
     doc: LEGAL_DOCS.privacy,
     email: SERVICE_EMAIL,
+    fullUrl: "https://nihplod.cn/privacy",
   },
 
   onLoad(query: Record<string, string | undefined>) {
     const type: LegalType = query.type === "terms" ? "terms" : "privacy";
     const doc = LEGAL_DOCS[type];
     wx.setNavigationBarTitle({ title: doc.title });
-    this.setData({ doc });
+    this.setData({
+      doc,
+      fullUrl: type === "terms" ? "https://nihplod.cn/terms" : "https://nihplod.cn/privacy",
+    });
+  },
+
+  copyFullUrl() {
+    wx.setClipboardData({
+      data: this.data.fullUrl,
+      success: () => wx.showToast({ title: "链接已复制", icon: "none" }),
+    });
   },
 });

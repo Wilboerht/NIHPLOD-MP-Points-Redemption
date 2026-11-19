@@ -17,7 +17,7 @@
       <view class="muted small tip-line">· 官方渠道购买但未计入累计消费的订单，可提交凭证申请补录，人工审核通过后累加消费额与积分</view>
       <block wx:if="{{tipExpanded}}">
         <view class="muted small tip-line">· 最多同时有 2 条待审核申请；同一订单号不可重复提交</view>
-        <view class="muted small tip-line">· 凭证图片仅用于审核，含个人信息，请勿上传无关内容</view>
+        <view class="muted small tip-line">· 凭证图片仅用于审核，可能包含第三方的姓名、电话、地址等信息；请先取得相关方同意或遮挡无关信息</view>
       </block>
     </view>
 
