@@ -14,7 +14,7 @@ import {
 
 Page({
   data: {
-    phase: "loading" as "loading" | "ready" | "error",
+    phase: "loading" as "loading" | "ready" | "error" | "consent",
     bindToken: "",
     phone: "",
     code: "",
@@ -29,7 +29,11 @@ Page({
   leaveTimer: 0 as ReturnType<typeof setTimeout> | 0,
   leaving: false,
 
-  onLoad() {
+  onLoad(query?: Record<string, string | undefined>) {
+    if (query && query.consent === "1") {
+      this.setData({ phase: "consent", agreed: false, error: "" });
+      return;
+    }
     void this.init();
   },
 
@@ -81,10 +85,17 @@ Page({
     void this.init();
   },
 
-  done() {
+  async done() {
     if (this.leaving) return;
-    if (this.data.agreed) void recordPrivacyConsent();
     this.leaving = true;
+    if (this.data.agreed) {
+      const ok = await recordPrivacyConsent();
+      if (!ok) {
+        this.leaving = false;
+        this.setData({ error: "隐私政策同意保存失败，请重试" });
+        return;
+      }
+    }
     wx.showToast({ title: "登录成功", icon: "success" });
     if (this.leaveTimer) clearTimeout(this.leaveTimer);
     this.leaveTimer = setTimeout(() => {
@@ -104,6 +115,22 @@ Page({
 
   onAgreeToggle() {
     this.setData({ agreed: !this.data.agreed, error: "" });
+  },
+
+  async onConsentSubmit() {
+    if (this.data.busy) return;
+    if (!this.data.agreed) {
+      this.setData({ error: "请先勾选同意《服务条款》和《隐私政策》" });
+      return;
+    }
+    this.setData({ busy: true, error: "" });
+    const ok = await recordPrivacyConsent();
+    if (!ok) {
+      this.setData({ busy: false, error: "同意记录同步失败，请检查网络后重试" });
+      return;
+    }
+    this.setData({ busy: false });
+    wx.switchTab({ url: "/pages/home/home" });
   },
 
   async onGetPhoneNumber(e: WechatMiniprogram.CustomEvent<{ code?: string }>) {

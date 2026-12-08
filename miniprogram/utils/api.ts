@@ -6,7 +6,12 @@
  * - 统一错误：抛 ApiError（status/code/message），页面只需捕获展示 message
  */
 import { rawRequest, type HttpMethod, type RawResponse } from "./request";
-import { getAccessToken, refreshAccessTokenOnce, clearSession } from "./auth";
+import {
+  getAccessToken,
+  refreshAccessTokenOnce,
+  clearSession,
+  redirectToConsent,
+} from "./auth";
 import { BASE_URL } from "./env";
 import type {
   AddressInput,
@@ -107,6 +112,7 @@ function resolveEnvelope<T>(res: RawResponse): T {
     data?: T;
     error?: unknown;
     error_description?: string;
+    consent_uri?: unknown;
   };
 
   if (res.statusCode >= 200 && res.statusCode < 300 && body.success !== false) {
@@ -116,6 +122,13 @@ function resolveEnvelope<T>(res: RawResponse): T {
   const error = extractError(res.statusCode, body);
   if (error.code === "account_disabled" || error.code === "ACCOUNT_DISABLED") {
     forceLogout("账号已被禁用，请联系客服");
+  }
+  if (
+    error.code === "CONSENT_REQUIRED" ||
+    error.code === "consent_required" ||
+    typeof body.consent_uri === "string"
+  ) {
+    redirectToConsent();
   }
   throw error;
 }

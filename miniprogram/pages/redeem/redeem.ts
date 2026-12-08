@@ -13,7 +13,7 @@ import {
   hasRequestId,
 } from "../../utils/idempotency";
 import { asArray, asRecord } from "../../utils/guards";
-import { getGifts, getPointsRules, invalidateAfterRedeem } from "../../utils/store";
+import { getGifts, getPointsRules, invalidateAfterRedeem, invalidateGifts } from "../../utils/store";
 import { subscribeShipped } from "../../utils/subscribe";
 import type { AddressItem, GiftItem, RedemptionItem } from "../../utils/types";
 
@@ -36,6 +36,7 @@ Page({
     unlockText: "升级解锁",
     submitting: false,
     error: "",
+    pendingRequest: false,
   },
 
   giftId: "",
@@ -45,6 +46,8 @@ Page({
   requestId: "",
   recentRedemption: null as RedemptionItem | null,
   recentConfirmed: false,
+  pendingNoticeShown: false,
+  pendingConfirmAccepted: false,
   leaveTimer: 0 as ReturnType<typeof setTimeout> | 0,
 
   onLoad(query: Record<string, string | undefined>) {
@@ -94,7 +97,18 @@ Page({
     }
     this.setData({ loading: true, needLogin: false, error: "" });
     // 每次会话就绪后按当前用户解析未决 key（切换账号时不会复用旧用户 key）
-    this.requestId = getOrCreateRequestId(this.requestScope());
+    const pendingScope = this.requestScope();
+    const hadPendingRequest = hasRequestId(pendingScope);
+    this.requestId = getOrCreateRequestId(pendingScope);
+    if (hadPendingRequest && !this.pendingNoticeShown) {
+      this.pendingNoticeShown = true;
+      this.setData({ pendingRequest: true });
+      wx.showModal({
+        title: "上次提交结果未知",
+        content: "请先到兑换记录确认结果；重试会按上次提交的地址处理。",
+        showCancel: false,
+      });
+    }
     try {
       const data = await getGifts();
       if (version !== this.giftRequestVersion) return;
@@ -230,6 +244,14 @@ Page({
   },
 
   pickAddress(e: WechatMiniprogram.TouchEvent) {
+    if (this.data.pendingRequest) {
+      wx.showModal({
+        title: "上次提交结果未知",
+        content: "请先到兑换记录确认结果，再修改收货地址。",
+        showCancel: false,
+      });
+      return;
+    }
     this.setData({ addressId: e.currentTarget.dataset.id as string });
   },
 
@@ -246,6 +268,19 @@ Page({
     if (!gift || submitting || bottomAction !== "submit") return;
     if (!addressId) {
       wx.showToast({ title: "请先选择收货地址", icon: "none" });
+      return;
+    }
+    if (this.data.pendingRequest && !this.pendingConfirmAccepted) {
+      wx.showModal({
+        title: "上次提交结果未知",
+        content: "重试会按上次提交的地址处理，确认继续吗？建议先到兑换记录确认结果。",
+        confirmText: "继续重试",
+        success: (res) => {
+          if (!res.confirm) return;
+          this.pendingConfirmAccepted = true;
+          void this.doSubmit();
+        },
+      });
       return;
     }
     // 本地无未决 key 时，用最近 24h 同商品记录做跨设备防重提醒
@@ -306,6 +341,7 @@ Page({
       }
 
       if (err.code === "PRICE_CHANGED") {
+        invalidateGifts();
         const data = asRecord<{ points?: number }>(err.data);
         const pointsText =
           typeof data?.points === "number" ? `${formatPoints(data.points)} 积分` : "新的积分";
@@ -336,6 +372,7 @@ Page({
       const friendly = REDEEM_ERROR_MESSAGES[err.code] ?? err.message;
       wx.showToast({ title: friendly || "兑换失败", icon: "none" });
       if (err.code === "OUT_OF_STOCK" || err.code === "NOT_ELIGIBLE") {
+        invalidateGifts();
         void this.loadGift();
       }
     }

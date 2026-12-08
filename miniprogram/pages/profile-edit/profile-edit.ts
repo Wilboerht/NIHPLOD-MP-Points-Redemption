@@ -146,13 +146,17 @@ Page({
           this.nicknameTimer = 0;
         }
         this.pendingPatch = {};
-        logout();
-        wx.showToast({ title: "已退出", icon: "success" });
-        if (this.logoutTimer) clearTimeout(this.logoutTimer);
-        this.logoutTimer = setTimeout(() => {
-          this.logoutTimer = 0;
-          wx.reLaunch({ url: "/pages/home/home" });
-        }, 500);
+        void logout().then((serverRevoked) => {
+          wx.showToast({
+            title: serverRevoked ? "已退出" : "本地已退出，撤销将自动重试",
+            icon: "none",
+          });
+          if (this.logoutTimer) clearTimeout(this.logoutTimer);
+          this.logoutTimer = setTimeout(() => {
+            this.logoutTimer = 0;
+            wx.reLaunch({ url: "/pages/home/home" });
+          }, 500);
+        });
       },
     });
   },

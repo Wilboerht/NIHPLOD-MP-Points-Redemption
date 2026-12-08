@@ -20,6 +20,7 @@ export const MP_CLIENT_ID = "wechat-mp-points";
 export const STORAGE_KEYS = {
   accessToken: "nihplod_points_access_token",
   refreshToken: "nihplod_points_refresh_token",
+  pendingRevocation: "nihplod_points_pending_revocation",
   user: "nihplod_points_user",
   /** 主动退出标记：抑制启动期静默登录（下次显式登录成功即清除） */
   loggedOut: "nihplod_points_logged_out",

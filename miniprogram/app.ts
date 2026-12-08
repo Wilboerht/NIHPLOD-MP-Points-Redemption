@@ -1,4 +1,4 @@
-import { bootstrap } from "./utils/auth";
+import { bootstrap, flushPendingRevocations } from "./utils/auth";
 import { reportError } from "./utils/report";
 
 function setupUpdateManager(): void {
@@ -55,6 +55,7 @@ App<IAppOption>({
       this.globalData.navigationBarHeight = 44;
     }
     // 启动即尝试恢复/建立会话；need-binding 状态由登录页消费
+    void flushPendingRevocations();
     void bootstrap();
   },
 });

@@ -65,18 +65,65 @@ export function getRefreshToken(): string {
   return (wx.getStorageSync(STORAGE_KEYS.refreshToken) as string | undefined) ?? "";
 }
 
-export async function recordPrivacyConsent(): Promise<void> {
-  const accessToken = getAccessToken();
-  if (!accessToken) return;
+let consentRedirecting = false;
+
+/** 隐私政策更新/未同意时，统一回到登录页的“重新同意”模式。 */
+export function redirectToConsent(): void {
+  if (consentRedirecting) return;
   try {
-    await rawRequest({
+    const pages = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+    const top = pages.length ? pages[pages.length - 1] : null;
+    if (top && top.route === "pages/login/login") return;
+  } catch {
+    // 忽略页面栈异常，继续跳转
+  }
+  consentRedirecting = true;
+  wx.reLaunch({
+    url: "/pages/login/login?consent=1",
+    complete: () => {
+      setTimeout(() => {
+        consentRedirecting = false;
+      }, 1000);
+    },
+  });
+}
+
+export async function recordPrivacyConsent(): Promise<boolean> {
+  let accessToken = getAccessToken();
+  if (!accessToken) {
+    const outcome = await login();
+    if (outcome.kind !== "ok") return false;
+    accessToken = getAccessToken();
+    if (!accessToken) return false;
+  }
+
+  const send = () =>
+    rawRequest({
       url: "/api/oauth/consent",
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
       data: { privacy: true, terms: true, marketing: false },
     });
+
+  try {
+    let res = await send();
+    if (res.statusCode === 401) {
+      const refresh = await refreshAccessTokenOnce();
+      if (refresh !== "ok") {
+        const outcome = await login();
+        if (outcome.kind !== "ok") return false;
+        accessToken = getAccessToken();
+        if (!accessToken) return false;
+      } else {
+        accessToken = getAccessToken();
+        if (!accessToken) return false;
+      }
+      res = await send();
+    }
+    const body = (res.data ?? {}) as { success?: boolean };
+    return res.statusCode >= 200 && res.statusCode < 300 && body.success !== false;
   } catch {
-    // 同意记录失败不阻断登录；下次登录会再次尝试
+    return false;
   }
 }
 
@@ -131,12 +178,14 @@ function saveSession(
   pendingBindToken = "";
   pendingBindTokenAt = 0;
   cachedNeedLogin = false;
+  bootstrapCompleted = true;
   wx.removeStorageSync(STORAGE_KEYS.loggedOut);
   return true;
 }
 
 export function clearSession(): void {
   sessionEpoch += 1;
+  bootstrapCompleted = false;
   cachedNeedLogin = false;
   pendingBindToken = "";
   pendingBindTokenAt = 0;
@@ -248,6 +297,11 @@ export async function refreshAccessToken(): Promise<RefreshOutcome> {
         refreshToken: body.refresh_token ?? refreshToken,
       }, expectedEpoch);
       return saved ? "ok" : "transient";
+    }
+    const oauthError = (res.data ?? {}) as { consent_uri?: unknown };
+    if (res.statusCode === 400 && typeof oauthError.consent_uri === "string") {
+      redirectToConsent();
+      return "transient";
     }
     if (res.statusCode === 400 || res.statusCode === 401) {
       if (expectedEpoch !== sessionEpoch) return "transient";
@@ -371,21 +425,86 @@ export async function sendBindSmsCode(
 // 退出登录
 // ============================================
 
-/** 撤销 refresh token（RFC 7009，public client）+ 清本地会话 + 置退出标记（抑制静默登录） */
-export function logout(): void {
+interface PendingRevocation {
+  token: string;
+  queuedAt: number;
+  attempts: number;
+}
+
+let revokeFlushPromise: Promise<boolean> | null = null;
+
+function readPendingRevocations(): PendingRevocation[] {
+  const value = wx.getStorageSync(STORAGE_KEYS.pendingRevocation) as unknown;
+  if (!Array.isArray(value)) return [];
+  const oldestAllowed = Date.now() - 30 * 24 * 60 * 60_000;
+  return value.filter((item): item is PendingRevocation =>
+    Boolean(
+      item &&
+      typeof item.token === "string" &&
+      item.token &&
+      typeof item.queuedAt === "number" &&
+      item.queuedAt >= oldestAllowed
+    )
+  ).map((item) => ({
+    token: item.token,
+    queuedAt: item.queuedAt,
+    attempts: typeof item.attempts === "number" ? item.attempts : 0,
+  }));
+}
+
+function writePendingRevocations(records: PendingRevocation[]): void {
+  if (records.length) wx.setStorageSync(STORAGE_KEYS.pendingRevocation, records);
+  else wx.removeStorageSync(STORAGE_KEYS.pendingRevocation);
+}
+
+function queueRevocation(token: string): void {
+  const records = readPendingRevocations().filter((item) => item.token !== token);
+  records.push({ token, queuedAt: Date.now(), attempts: 0 });
+  writePendingRevocations(records.slice(-10));
+}
+
+async function attemptRevocation(token: string): Promise<boolean> {
+  try {
+    const res = await rawRequest({
+      url: "/api/oauth/revoke",
+      method: "POST",
+      data: { token, token_type_hint: "refresh_token", client_id: MP_CLIENT_ID },
+    });
+    return res.statusCode >= 200 && res.statusCode < 300;
+  } catch {
+    return false;
+  }
+}
+
+export function flushPendingRevocations(): Promise<boolean> {
+  if (revokeFlushPromise) return revokeFlushPromise;
+  revokeFlushPromise = (async () => {
+    const records = readPendingRevocations();
+    for (const record of records) {
+      const revoked = await attemptRevocation(record.token);
+      if (!revoked) {
+        writePendingRevocations(readPendingRevocations().map((item) =>
+          item.token === record.token ? { ...item, attempts: item.attempts + 1 } : item
+        ));
+        return false;
+      }
+      writePendingRevocations(readPendingRevocations().filter((item) => item.token !== record.token));
+    }
+    return true;
+  })().finally(() => {
+    revokeFlushPromise = null;
+  });
+  return revokeFlushPromise;
+}
+
+/** 本地立即退出；撤销失败持久化到本机，启动时和下次登出时继续重试。 */
+export async function logout(): Promise<boolean> {
   const token = getRefreshToken();
+  if (token) queueRevocation(token);
   clearSession();
   pendingBindToken = "";
   wx.setStorageSync(STORAGE_KEYS.loggedOut, 1);
-  if (!token) return;
-  // 撤销请求后台静默：本地会话已清，不阻塞退出交互；失败由服务端 TTL 兜底
-  void rawRequest({
-    url: "/api/oauth/revoke",
-    method: "POST",
-    data: { token, token_type_hint: "refresh_token", client_id: MP_CLIENT_ID },
-  }).catch(() => {
-    // 本地会话已清，忽略服务端撤销失败
-  });
+  return flushPendingRevocations();
 }
 
 // ============================================
@@ -421,6 +540,7 @@ export function clearPendingBindToken(): void {
 
 /** 应用启动：恢复会话（refresh）或静默登录；need-binding 时暂存 bindToken */
 let bootstrapPromise: Promise<SessionResult> | null = null;
+let bootstrapCompleted = false;
 
 async function doBootstrap(): Promise<SessionResult> {
   // 用户主动退出后不静默登录：由「去登录」按钮显式触发
@@ -444,11 +564,12 @@ async function doBootstrap(): Promise<SessionResult> {
  * 网络失败不缓存，页面重试可重新尝试。
  */
 export function bootstrap(): Promise<SessionResult> {
-  if (hasSession()) return Promise.resolve({ ok: true });
+  if (bootstrapCompleted && hasSession()) return Promise.resolve({ ok: true });
   if (cachedNeedLogin) return Promise.resolve({ ok: false, reason: "need-login" });
   if (!bootstrapPromise) {
     bootstrapPromise = doBootstrap()
       .then((result) => {
+        bootstrapCompleted = true;
         if (result.ok) cachedNeedLogin = false;
         else if (result.reason === "need-login") cachedNeedLogin = true;
         return result;
@@ -465,6 +586,6 @@ export function bootstrap(): Promise<SessionResult> {
  * 返回明确状态，页面据此区分登录引导与网络错误。
  */
 export async function ensureSession(): Promise<SessionResult> {
-  if (hasSession()) return { ok: true };
+  if (bootstrapCompleted && hasSession()) return { ok: true };
   return bootstrap();
 }
