@@ -10,6 +10,8 @@ import { MP_CLIENT_ID, STORAGE_KEYS } from "./env";
 import { clearTransientCache } from "./cache";
 import type { MpLoginUser, MpUser } from "./types";
 
+declare const require: (id: string) => unknown;
+
 interface LoginResponseData {
   needBinding: boolean;
   bindToken?: string;
@@ -128,8 +130,20 @@ export async function recordPrivacyConsent(): Promise<boolean> {
 }
 
 export function getStoredUser(): MpUser | null {
-  const user = wx.getStorageSync(STORAGE_KEYS.user) as MpUser | undefined;
-  return user && user.id ? user : null;
+  const user = wx.getStorageSync(STORAGE_KEYS.user) as
+    | (MpUser & { phone?: unknown; phoneNumber?: unknown })
+    | undefined;
+  if (!user || !user.id) return null;
+  if ("phone" in user || "phoneNumber" in user) {
+    const sanitized: MpUser = {
+      id: user.id,
+      nickname: user.nickname ?? null,
+      avatar: user.avatar ?? null,
+    };
+    wx.setStorageSync(STORAGE_KEYS.user, sanitized);
+    return sanitized;
+  }
+  return user;
 }
 
 /** 资料编辑成功后同步本地缓存的用户资料（昵称/头像），供「我的」页展示 */
@@ -161,8 +175,11 @@ function saveSession(
   // 切换账号时使旧账号的在途请求失效，并清理上一账号的页面缓存
   const previousUser = getStoredUser();
   if (data.user && previousUser && previousUser.id !== data.user.id) {
+    const previousRefresh = getRefreshToken();
+    if (previousRefresh) queueRevocation(previousRefresh);
     sessionEpoch += 1;
     clearTransientCache();
+    void flushPendingRevocations();
   }
   wx.setStorageSync(STORAGE_KEYS.accessToken, data.accessToken);
   wx.setStorageSync(STORAGE_KEYS.refreshToken, data.refreshToken);
@@ -184,6 +201,8 @@ function saveSession(
 }
 
 export function clearSession(): void {
+  const refreshToken = getRefreshToken();
+  if (refreshToken) queueRevocation(refreshToken);
   sessionEpoch += 1;
   bootstrapCompleted = false;
   cachedNeedLogin = false;
@@ -193,6 +212,12 @@ export function clearSession(): void {
   wx.removeStorageSync(STORAGE_KEYS.refreshToken);
   wx.removeStorageSync(STORAGE_KEYS.user);
   clearTransientCache();
+  try {
+    const storeModule = require("./store") as typeof import("./store");
+    storeModule.clearStore();
+  } catch {
+    // 缓存清理失败不阻断登出
+  }
 }
 
 /** 用户是否已主动退出（退出后不再静默登录，直到显式重新登录） */

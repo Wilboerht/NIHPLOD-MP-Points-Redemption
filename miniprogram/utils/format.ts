@@ -79,7 +79,9 @@ export function mapGiftRow(g: GiftItem, options: GiftRowOptions = {}): GiftRow {
 
 /** 手机号脱敏：138****8000（非 11 位原样返回） */
 export function maskPhone(phone: string): string {
-  return phone.length === 11 ? `${phone.slice(0, 3)}****${phone.slice(7)}` : phone;
+  if (!phone) return "";
+  if (phone.length >= 7) return `${phone.slice(0, 3)}****${phone.slice(-4)}`;
+  return phone;
 }
 
 function pad(n: number): string {

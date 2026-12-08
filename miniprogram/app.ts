@@ -1,4 +1,5 @@
 import { bootstrap, flushPendingRevocations } from "./utils/auth";
+import { privacyAuthorizationRequired } from "./utils/privacy";
 import { reportError } from "./utils/report";
 
 function setupUpdateManager(): void {
@@ -54,8 +55,14 @@ App<IAppOption>({
     } catch {
       this.globalData.navigationBarHeight = 44;
     }
-    // 启动即尝试恢复/建立会话；need-binding 状态由登录页消费
-    void flushPendingRevocations();
-    void bootstrap();
+    // 微信原生隐私授权未完成时，先到登录页处理，避免 bootstrap 处理账号数据。
+    void (async () => {
+      void flushPendingRevocations();
+      if (await privacyAuthorizationRequired()) {
+        wx.reLaunch({ url: "/pages/login/login?consent=1" });
+        return;
+      }
+      void bootstrap();
+    })();
   },
 });

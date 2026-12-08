@@ -33,7 +33,15 @@ function resolvePlatformKey(link: GiftPurchaseLink): string {
  * 顶层 path 无 appId 时无法直接跳转，退回复制网页链接。
  */
 export function normalizePurchaseJump(link: GiftPurchaseLink): GiftPurchaseJump {
-  if (link.jump) return link.jump;
+  if (link.jump) {
+    const jump = link.jump;
+    if (jump.type === "miniprogram" && !jump.shortLink && !jump.appId) {
+      return link.miniProgramShortLink
+        ? { type: "miniprogram", shortLink: link.miniProgramShortLink }
+        : { type: "copy" };
+    }
+    return jump;
+  }
   if (link.miniProgramShortLink) {
     return { type: "miniprogram", shortLink: link.miniProgramShortLink };
   }

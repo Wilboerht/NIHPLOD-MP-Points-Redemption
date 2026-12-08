@@ -11,6 +11,7 @@ import {
   sendBindSmsCode,
   setPendingBindToken,
 } from "../../utils/auth";
+import { ensurePrivacyAuthorized } from "../../utils/privacy";
 
 Page({
   data: {
@@ -124,6 +125,10 @@ Page({
       return;
     }
     this.setData({ busy: true, error: "" });
+    if (!(await ensurePrivacyAuthorized())) {
+      this.setData({ busy: false, error: "请先完成微信隐私授权" });
+      return;
+    }
     const ok = await recordPrivacyConsent();
     if (!ok) {
       this.setData({ busy: false, error: "同意记录同步失败，请检查网络后重试" });
@@ -137,6 +142,10 @@ Page({
     if (this.data.busy) return;
     if (!this.data.agreed) {
       this.setData({ error: "请先勾选同意《服务条款》和《隐私政策》" });
+      return;
+    }
+    if (!(await ensurePrivacyAuthorized())) {
+      this.setData({ error: "请先完成微信隐私授权" });
       return;
     }
     const code = e.detail.code;
@@ -217,6 +226,10 @@ Page({
       return;
     }
 
+    if (!(await ensurePrivacyAuthorized())) {
+      this.setData({ error: "请先完成微信隐私授权" });
+      return;
+    }
     this.setData({ codeSending: true, error: "" });
     try {
       const result = await sendBindSmsCode(phone, this.data.bindToken);
